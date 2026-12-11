@@ -5,19 +5,21 @@ Onyx n'écrit aucune primitive cryptographique. La bibliothèque
 épinglées à la version exacte dans le `Cargo.toml` de l'espace de travail ;
 `Cargo.lock` est versionné et toute commande de `check.sh` passe en
 `--locked`. Aucune ne contient de code C (contrôle de `check.sh`).
+Depuis 0.3.0, chacune n'est tirée que par sa fonctionnalité (colonne
+« Fonctionnalité ») ; seul `zeroize` l'est toujours.
 
 ## Directes
 
-| Crate | Version | Licence | Rôle | Audit publié |
-|---|---|---|---|---|
-| `chacha20poly1305` | =0.11.0 | MIT OR Apache-2.0 | XChaCha20-Poly1305 | NCC Group, 2020, série 0.3 seulement |
-| `ed25519-dalek` | =3.0.0 | BSD-3-Clause | Ed25519 (`verify_strict`, signature) | aucun sourcé à cette version |
-| `curve25519-dalek` | =5.1.0 | BSD-3-Clause | décodage canonique (`decompress_rfc8032`), contrôle de torsion | Quarkslab, 2019, série 1.x seulement |
-| `argon2` | =0.6.0 | MIT OR Apache-2.0 | Argon2id | aucun |
-| `hkdf` | =0.13.0 | MIT OR Apache-2.0 | HKDF-SHA-512 | aucun |
-| `sha2` | =0.11.3 | MIT OR Apache-2.0 | SHA-256, SHA-512 | aucun |
-| `subtle` | =2.6.1 | BSD-3-Clause | comparaison à temps constant | aucun |
-| `zeroize` | =1.9.2 | MIT OR Apache-2.0 | effacement de la mémoire | aucun |
+| Crate | Version | Licence | Fonctionnalité | Rôle | Audit publié |
+|---|---|---|---|---|---|
+| `chacha20poly1305` | =0.11.0 | MIT OR Apache-2.0 | `aead` | XChaCha20-Poly1305 | NCC Group, 2020, série 0.3 seulement |
+| `ed25519-dalek` | =3.0.0 | BSD-3-Clause | `sign` | Ed25519 (`verify_strict`, signature) | aucun sourcé à cette version |
+| `curve25519-dalek` | =5.1.0 | BSD-3-Clause | `sign` | décodage canonique (`decompress_rfc8032`), contrôle de torsion | Quarkslab, 2019, série 1.x seulement |
+| `argon2` | =0.6.0 | MIT OR Apache-2.0 | `password` | Argon2id | aucun |
+| `hkdf` | =0.13.0 | MIT OR Apache-2.0 | `kdf` | HKDF-SHA-512 | aucun |
+| `sha2` | =0.11.3 | MIT OR Apache-2.0 | `hash`, `kdf` | SHA-256, SHA-512 | aucun |
+| `subtle` | =2.6.1 | BSD-3-Clause | `hash` | comparaison à temps constant | aucun |
+| `zeroize` | =1.9.2 | MIT OR Apache-2.0 | toujours | effacement de la mémoire | aucun |
 
 Fonctions activées : `argon2` sans ses fonctions par défaut, avec `alloc` et
 `zeroize` ; `chacha20poly1305` sans ses fonctions par défaut, avec `zeroize` ;
@@ -65,3 +67,11 @@ moteur AVX2 de `poly1305` et sur le dorsal vectoriel de `curve25519-dalek`) : vo
   CHANGELOG, vecteurs officiels et vérification croisée repassés, état
   d'audit relu.
 - Un audit de ces crates et d'Onyx est exigé avant toute version 1.0.
+
+## Données de test
+
+Les vecteurs de Wycheproof (C2SP, Apache-2.0) sont des fichiers JSON copiés
+dans `tests/vecteurs/wycheproof/`, avec la licence du projet et leur
+révision dans [NOTICE](../NOTICE) ; ce ne sont pas des crates, rien n'est
+téléchargé à la construction ni à l'exécution, et les tests les lisent par
+un lecteur JSON écrit pour eux (aucune dépendance de développement de plus).

@@ -6,12 +6,14 @@ système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
 ses projets portent des noms de pierres et vivent sous
 [`silex-forge`](https://github.com/silex-forge).
 
-**État : 0.2.0 — ce qu'il faut à Géode : Ed25519 strict et SHA-256 en
-flux.** Onyx est sorti, avec son historique, du dépôt du coffre de mots de
-passe [Obsidienne](https://github.com/silex-forge/obsidienne), son premier
-client (0.1.0) ; 0.2.0 ajoute les signatures et le hachage par blocs dont le
-répertoire d'applications Géode a besoin. Ce n'est pas une bibliothèque prête
-pour la production.
+**État : 0.3.0 — une fonctionnalité par famille, et les vecteurs de
+Wycheproof.** Onyx est sorti, avec son historique, du dépôt du coffre de mots
+de passe [Obsidienne](https://github.com/silex-forge/obsidienne), son premier
+client (0.1.0) ; 0.2.0 a ajouté les signatures et le hachage par blocs dont le
+répertoire d'applications Géode a besoin ; 0.3.0 découpe Onyx en
+fonctionnalités Cargo, aucune par défaut, pour qu'un client ne compile que ce
+qu'il emploie, et rejoue les vecteurs de Wycheproof. Ce n'est pas une
+bibliothèque prête pour la production.
 
 ## À lire avant tout : l'état d'audit
 
@@ -29,6 +31,10 @@ Ce qui compense, sans remplacer un audit :
 - versions **figées exactement** (`=X.Y.Z`) et `Cargo.lock` versionné ;
 - vecteurs officiels (RFC 8439, draft XChaCha A.3.1, RFC 5869, RFC 9106,
   RFC 8032, FIPS 180-4) et cas limites connus d'Ed25519 ;
+- vecteurs de **Wycheproof** (Ed25519, XChaCha20-Poly1305, HKDF-SHA-256 et
+  SHA-512 : 694 vecteurs, tous jugés), copiés avec leur provenance ; un seul
+  écart, voulu et vérifié : les clés Ed25519 de petit ordre ou à torsion,
+  que Wycheproof dit « acceptables », sont refusées ;
 - vecteurs indépendants, engendrés une fois hors du dépôt par OpenSSL et la
   référence C d'Argon2, dont la provenance est écrite dans chaque fichier ;
 - fuzzing déterministe, mutations, Miri.
@@ -74,20 +80,24 @@ Ce qui compense, sans remplacer un audit :
 - **L'usage hors de son interface** : les fonctions `*_for_vectors`,
   cachées de la documentation, ne servent qu'aux vecteurs officiels.
 
-## Ce qu'il y a dedans (0.2.0)
+## Ce qu'il y a dedans (0.3.0)
 
-| Module | Contenu | Crate tierce |
-|---|---|---|
-| `aead` | XChaCha20-Poly1305, nonce à usage unique | `chacha20poly1305` =0.11.0 |
-| `kdf` | HKDF-SHA-512 à domaine obligatoire, balayage de pile | `hkdf` =0.13.0, `sha2` =0.11.3 |
-| `argon` | Argon2id v0x13 à paramètres bornés | `argon2` =0.6.0 |
-| `digest` | SHA-256 d'un tenant ou en flux, comparaison à temps constant | `sha2`, `subtle` =2.6.1 |
-| `sign` | Ed25519 strict, sous domaine, de forme hybride | `ed25519-dalek` =3.0.0, `curve25519-dalek` =5.1.0 |
-| `secret` | `Key32`, `SecretBytes` | `zeroize` =1.9.2 |
-| `rng` | `RandomSource`, fournie par l'appelant | — |
+Chaque famille est une fonctionnalité Cargo ; **aucune n'est active par
+défaut**.
 
-La suite, client par client (chiffrement par étendue pour Ardoise, hachage
-de mot de passe stockable pour les comptes, puis TLS et SSH), est dans la
+| Fonctionnalité | Module | Contenu | Crate tierce |
+|---|---|---|---|
+| `aead` (active `random`) | `aead` | XChaCha20-Poly1305, nonce à usage unique | `chacha20poly1305` =0.11.0 |
+| `kdf` | `kdf` | HKDF-SHA-512 à domaine obligatoire | `hkdf` =0.13.0, `sha2` =0.11.3 |
+| `password` | `argon` | Argon2id v0x13 à paramètres bornés | `argon2` =0.6.0 |
+| `hash` | `digest` | SHA-256 d'un tenant ou en flux, comparaison à temps constant | `sha2`, `subtle` =2.6.1 |
+| `sign` | `sign` | Ed25519 strict, sous domaine, de forme hybride | `ed25519-dalek` =3.0.0, `curve25519-dalek` =5.1.0 |
+| `random` | `rng` | `RandomSource`, fournie par l'appelant ; clés tirées de l'aléa | — |
+| (socle) | `secret` | `Key32`, `SecretBytes`, `Domain`, `scrub_stack`, `CryptoError` | `zeroize` =1.9.2 |
+
+La suite, client par client (chiffrement par étendue pour Ardoise, à nonce
+aléatoire rangé dans le pointeur, décidé ; hachage de mot de passe stockable
+pour les comptes, puis TLS et SSH), est dans la
 [feuille de route](docs/design/feuille-de-route.md).
 
 ## Employer Onyx
@@ -97,31 +107,40 @@ exacte, notée dans un fichier de révision que sa porte de qualité recoupe
 avec `Cargo.toml` et `Cargo.lock` (c'est ce que fait Obsidienne) :
 
 ```toml
-onyx-crypto = { git = "https://github.com/silex-forge/onyx", rev = "<SHA complet>" }
+onyx-crypto = { git = "https://github.com/silex-forge/onyx", rev = "<SHA complet>", default-features = false, features = ["sign", "hash"] }
 ```
+
+Les combinaisons de Géode (`sign`, `hash`) et d'Obsidienne (`password`,
+`kdf`, `aead`, `random`, `hash`) sont construites et testées par `check.sh`,
+comme chaque famille seule.
 
 **Sur `x86_64-unknown-none`**, rustc 1.96.0 plante (SIGILL dans LLVM) en
 compilant le moteur AVX2 de `poly1305` et le dorsal vectoriel de
 `curve25519-dalek`. Le contournement, des moteurs portables, est une option
 de compilation que Cargo ne transmet pas d'un dépôt à ses clients. Chaque
-client la pose dans son `.cargo/config.toml` :
+client pose dans son `.cargo/config.toml` celles des familles qu'il active,
+et seulement celles-là :
 
 ```toml
 [target.x86_64-unknown-none]
 rustflags = [
+    # aead
     "--cfg", 'poly1305_backend="soft"',
     "--cfg", 'chacha20_backend="soft"',
+    # sign
     "--cfg", 'curve25519_dalek_backend="serial"',
 ]
 ```
 
-Sans elle, `onyx-crypto` refuse de se construire sur cette cible et affiche
-cette marche à suivre, au lieu de laisser rustc planter.
+Sans elles, `onyx-crypto` refuse de se construire sur cette cible et affiche
+la marche à suivre, au lieu de laisser rustc planter. `hash`, `kdf`,
+`password` et `random` n'en demandent aucune.
 
 ## Vérifier
 
 ```sh
-./check.sh             # tout : documents, fmt, clippy, tests, doc, no_std,
+./check.sh             # tout : documents, fmt, clippy, tests, doc, chaque
+                       # combinaison de fonctionnalités (no_std compris),
                        # garde, aucun C, fuzzing court, Miri
 ./check.sh --no-miri   # sans Miri
 ```
@@ -132,9 +151,9 @@ graine (`onyx-fuzz <cible> --case GRAINE`).
 
 ## Documents
 
-- [Conception](docs/design/conception.md) : interface, invariants, modèle de
-  menace, effacement, cible sans `std`, vecteurs et provenance, audit,
-  décisions.
+- [Conception](docs/design/conception.md) : interface et fonctionnalités,
+  invariants, modèle de menace, effacement, cible sans `std`, vecteurs et
+  provenance (Wycheproof et son seul écart), audit, décisions.
 - [Feuille de route par client](docs/design/feuille-de-route.md), et ses
   questions ouvertes.
 - [Dépendances](docs/dependencies.md) : versions, licences, état d'audit.

@@ -27,9 +27,9 @@ env:
 
 jobs:
   check:
-    name: fmt, clippy, tests, doc, no_std, garde, aucun C, fuzzing court
+    name: fmt, clippy, tests, doc, fonctionnalités, no_std, garde, aucun C, fuzzing court
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       # Sans argument, rustup installe la chaîne de rust-toolchain.toml

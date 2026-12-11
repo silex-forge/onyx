@@ -15,57 +15,11 @@ use hkdf::{Hkdf, HkdfExtract};
 use sha2::{Sha256, Sha512};
 use zeroize::Zeroize;
 
-use crate::{CryptoError, Key32};
-
-/// Taille de la zone de pile réécrite par [`scrub_stack`] : plus que la
-/// profondeur cumulée des cadres de `hkdf`, `hmac`, `sha2` et
-/// `chacha20poly1305` mesurée sur l'hôte (test `effacement`).
-#[cfg(not(miri))]
-pub const SCRUB_BYTES: usize = 16 * 1024;
-/// Sous Miri, la pile n'a pas de cadres morts à relire (Miri ne
-/// l'interprète pas comme la machine) : la zone est réduite pour que
-/// l'interprétation reste praticable, le code exercé étant le même.
-#[cfg(miri)]
-pub const SCRUB_BYTES: usize = 256;
-
-/// Réécrit de zéros `SCRUB_BYTES` octets de pile sous le cadre appelant :
-/// les cadres morts des primitives appelées juste avant y étaient.
-/// L'écriture passe par `zeroize` (volatile) : le compilateur ne peut pas
-/// la retirer.
-#[inline(never)]
-pub fn scrub_stack() {
-    let mut zone = [0xa5u8; SCRUB_BYTES];
-    zone.zeroize();
-    core::hint::black_box(&zone);
-}
-
-/// Étiquette de séparation de domaine, non vide, connue à la compilation
-/// (`const D: Domain = Domain::new(b"projet.usage.v1");`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Domain(&'static [u8]);
-
-impl Domain {
-    /// Domaine de cette étiquette. Employé dans une constante, une étiquette
-    /// vide est refusée à la compilation.
-    ///
-    /// # Panics
-    /// Si `label` est vide.
-    #[must_use]
-    pub const fn new(label: &'static [u8]) -> Self {
-        assert!(!label.is_empty(), "domaine vide");
-        Self(label)
-    }
-
-    /// Étiquette.
-    #[must_use]
-    pub const fn label(&self) -> &'static [u8] {
-        self.0
-    }
-}
+use crate::{CryptoError, Domain, Key32, scrub_stack};
 
 #[inline(never)]
 fn derive_into(
-    domain: &Domain,
+    label: &[u8],
     salt: &[u8],
     ikm: &[&[u8]],
     context: &[&[u8]],
@@ -79,7 +33,7 @@ fn derive_into(
     prk.as_mut_slice().zeroize();
     let mut info: [&[u8]; MAX_CONTEXT_PARTS + 1] = [&[]; MAX_CONTEXT_PARTS + 1];
     let (head, rest) = info.split_at_mut(1);
-    head.copy_from_slice(&[domain.0]);
+    head.copy_from_slice(&[label]);
     rest.get_mut(..context.len())
         .ok_or(CryptoError::Length)?
         .copy_from_slice(context);
@@ -104,17 +58,44 @@ pub fn hkdf_sha512(
     context: &[&[u8]],
 ) -> Result<Key32, CryptoError> {
     let mut key = Key32::from_bytes([0; 32]);
-    let result = derive_into(domain, salt, ikm, context, key.bytes_mut());
+    let result = derive_into(domain.label(), salt, ikm, context, key.bytes_mut());
     scrub_stack();
     result.map(|()| key)
 }
 
-/// HKDF-SHA-256 de longueur quelconque, pour rejouer les vecteurs de la
-/// RFC 5869 par la même crate seulement (Onyx n'offre que SHA-512).
+/// HKDF-SHA-512 de longueur quelconque, `info` entière et libre (vide
+/// comprise), par le même chemin que [`hkdf_sha512`] : pour rejouer les
+/// vecteurs publics seulement (Wycheproof).
+///
+/// # Errors
+/// [`CryptoError::Length`] si `out` dépasse 255 × 64 octets.
 #[doc(hidden)]
-pub fn hkdf_sha256_for_vectors(salt: &[u8], ikm: &[u8], info: &[u8], out: &mut [u8]) {
+pub fn hkdf_sha512_for_vectors(
+    salt: &[u8],
+    ikm: &[u8],
+    info: &[u8],
+    out: &mut [u8],
+) -> Result<(), CryptoError> {
+    let result = derive_into(info, salt, &[ikm], &[], out);
+    scrub_stack();
+    result
+}
+
+/// HKDF-SHA-256 de longueur quelconque, pour rejouer les vecteurs publics
+/// (RFC 5869, Wycheproof) par la même crate seulement (Onyx n'offre que
+/// SHA-512).
+///
+/// # Errors
+/// [`CryptoError::Length`] si `out` dépasse 255 × 32 octets.
+#[doc(hidden)]
+pub fn hkdf_sha256_for_vectors(
+    salt: &[u8],
+    ikm: &[u8],
+    info: &[u8],
+    out: &mut [u8],
+) -> Result<(), CryptoError> {
     let salt = if salt.is_empty() { None } else { Some(salt) };
-    if Hkdf::<Sha256>::new(salt, ikm).expand(info, out).is_err() {
-        out.fill(0);
-    }
+    Hkdf::<Sha256>::new(salt, ikm)
+        .expand(info, out)
+        .map_err(|_| CryptoError::Length)
 }

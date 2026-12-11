@@ -17,11 +17,10 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::hint::black_box;
-use std::mem::MaybeUninit;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use onyx_crypto::{Domain, Key32, SecretBytes, hkdf_sha512};
+use onyx_crypto::{Key32, SecretBytes};
 
 /// Motif reconnaissable : 32 octets qu'aucun autre bloc ne contient.
 const MARK: u8 = 0xa7;
@@ -86,6 +85,7 @@ fn secret_efface_a_la_liberation() {
 
 /// La clé secrète Ed25519 (graine du motif) est effacée à la libération.
 #[test]
+#[cfg(feature = "sign")]
 fn cle_de_signature_effacee_a_la_liberation() {
     use onyx_crypto::sign::SigningKey;
     let seed = Key32::from_bytes([MARK; 32]);
@@ -103,59 +103,68 @@ fn debug_ne_montre_rien() {
     assert!(!format!("{s:?}").contains("vecteur"));
 }
 
-const SALT: &[u8] = b"sel de test";
-const IKM: &[u8] = b"cle d'entree de test, 32 octets!";
-const INFO: &[u8] = b"onyx.mesure.pile.v1";
-const STACK: usize = 64 * 1024;
+/// Pile morte après HKDF : ce que laisse la crate nue, ce que laisse Onyx.
+#[cfg(feature = "kdf")]
+mod pile {
+    use std::hint::black_box;
+    use std::mem::MaybeUninit;
 
-/// Dérivation par la crate `hkdf` nue, sans balayage de la pile.
-#[inline(never)]
-fn derive_raw(out: &mut [u8; 32]) {
-    let hk = hkdf::Hkdf::<sha2::Sha512>::new(Some(SALT), IKM);
-    hk.expand(INFO, out).unwrap();
-}
+    use onyx_crypto::{Domain, hkdf_sha512};
 
-/// Dérivation par Onyx (`hkdf_sha512`, qui balaie la pile).
-#[inline(never)]
-fn derive_ours(out: &mut [u8; 32]) {
-    let key = hkdf_sha512(&Domain::new(INFO), SALT, &[IKM], &[]).unwrap();
-    out.copy_from_slice(key.expose());
-}
+    const SALT: &[u8] = b"sel de test";
+    const IKM: &[u8] = b"cle d'entree de test, 32 octets!";
+    const INFO: &[u8] = b"onyx.mesure.pile.v1";
+    const STACK: usize = 64 * 1024;
 
-/// Compte les copies des 16 premiers octets de `needle` dans les `STACK`
-/// octets de pile morte sous l'appelant.
-#[inline(never)]
-fn dead_stack_copies(needle: &[u8; 32]) -> usize {
-    let mut area = MaybeUninit::<[u8; STACK]>::uninit();
-    let base = area.as_mut_ptr().cast::<u8>();
-    let mut bytes = vec![0u8; STACK];
-    for (i, b) in bytes.iter_mut().enumerate() {
-        // SAFETY (au sens pratique) : lecture d'octets non initialisés de
-        // notre propre cadre ; c'est précisément la mesure voulue.
-        *b = unsafe { std::ptr::read_volatile(base.add(i)) };
+    /// Dérivation par la crate `hkdf` nue, sans balayage de la pile.
+    #[inline(never)]
+    fn derive_raw(out: &mut [u8; 32]) {
+        let hk = hkdf::Hkdf::<sha2::Sha512>::new(Some(SALT), IKM);
+        hk.expand(INFO, out).unwrap();
     }
-    black_box(&mut area);
-    bytes.windows(16).filter(|w| *w == &needle[..16]).count()
-}
 
-#[inline(never)]
-fn measure(derive: fn(&mut [u8; 32])) -> usize {
-    let mut key = [0u8; 32];
-    derive(&mut key);
-    let found = dead_stack_copies(black_box(&key));
-    key.fill(0);
-    found
-}
+    /// Dérivation par Onyx (`hkdf_sha512`, qui balaie la pile).
+    #[inline(never)]
+    fn derive_ours(out: &mut [u8; 32]) {
+        let key = hkdf_sha512(&Domain::new(INFO), SALT, &[IKM], &[]).unwrap();
+        out.copy_from_slice(key.expose());
+    }
 
-/// La crate `hkdf` laisse des copies de la sortie dans la pile morte
-/// (RustCrypto/KDFs#215) ; la dérivation d'Onyx n'en laisse aucune.
-#[test]
-fn pile_morte_apres_hkdf() {
-    let raw = measure(derive_raw);
-    let ours = measure(derive_ours);
-    eprintln!("copies dans la pile morte — hkdf nue : {raw}, Onyx : {ours}");
-    // Témoin : la mesure voit bien les copies de la crate nue (si une version
-    // future de `hkdf` corrige #215, ce témoin le signalera).
-    assert!(raw > 0, "la mesure ne voit plus les copies de la crate nue");
-    assert_eq!(ours, 0, "copies de la clé dérivée restées dans la pile");
+    /// Compte les copies des 16 premiers octets de `needle` dans les `STACK`
+    /// octets de pile morte sous l'appelant.
+    #[inline(never)]
+    fn dead_stack_copies(needle: &[u8; 32]) -> usize {
+        let mut area = MaybeUninit::<[u8; STACK]>::uninit();
+        let base = area.as_mut_ptr().cast::<u8>();
+        let mut bytes = vec![0u8; STACK];
+        for (i, b) in bytes.iter_mut().enumerate() {
+            // SAFETY (au sens pratique) : lecture d'octets non initialisés de
+            // notre propre cadre ; c'est précisément la mesure voulue.
+            *b = unsafe { std::ptr::read_volatile(base.add(i)) };
+        }
+        black_box(&mut area);
+        bytes.windows(16).filter(|w| *w == &needle[..16]).count()
+    }
+
+    #[inline(never)]
+    fn measure(derive: fn(&mut [u8; 32])) -> usize {
+        let mut key = [0u8; 32];
+        derive(&mut key);
+        let found = dead_stack_copies(black_box(&key));
+        key.fill(0);
+        found
+    }
+
+    /// La crate `hkdf` laisse des copies de la sortie dans la pile morte
+    /// (RustCrypto/KDFs#215) ; la dérivation d'Onyx n'en laisse aucune.
+    #[test]
+    fn pile_morte_apres_hkdf() {
+        let raw = measure(derive_raw);
+        let ours = measure(derive_ours);
+        eprintln!("copies dans la pile morte — hkdf nue : {raw}, Onyx : {ours}");
+        // Témoin : la mesure voit bien les copies de la crate nue (si une version
+        // future de `hkdf` corrige #215, ce témoin le signalera).
+        assert!(raw > 0, "la mesure ne voit plus les copies de la crate nue");
+        assert_eq!(ours, 0, "copies de la clé dérivée restées dans la pile");
+    }
 }

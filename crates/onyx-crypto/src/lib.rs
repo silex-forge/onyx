@@ -10,6 +10,12 @@
 //! fournie par l'appelant et qui peut refuser. Rien ici ne connaît un client
 //! particulier.
 //!
+//! Chaque famille est une fonctionnalité Cargo, aucune n'est active par
+//! défaut : `hash` (module `digest`), `kdf` (`kdf`), `password` (`argon`),
+//! `random` (`rng`), `aead` (`aead`, qui active `random`) et `sign`
+//! (`sign`). Le socle (types secrets, [`Domain`], [`scrub_stack`],
+//! [`CryptoError`]) est toujours compilé et ne tire que `zeroize`.
+//!
 //! Chaque crate tierce n'est appelée que depuis un module : `aead`
 //! (`chacha20poly1305`), `kdf` (`hkdf`, `sha2`), `argon` (`argon2`),
 //! `digest` (`sha2`, `subtle`), `secret` (`zeroize`), `sign`
@@ -20,40 +26,59 @@
 // Sur `x86_64-unknown-none` (sans virgule flottante matérielle), rustc
 // 1.96.0 plante (SIGILL dans LLVM) en compilant le moteur AVX2 de
 // `poly1305`, et de même sur le dorsal vectoriel de `curve25519-dalek`. Le
-// contournement, des moteurs portables, se choisit par des
-// options de compilation que Cargo ne transmet pas d'un dépôt à ses
-// clients : chaque client doit les poser lui-même. Sans elles, la
-// construction s'arrête ici avec la marche à suivre, au lieu de planter.
+// contournement, des moteurs portables, se choisit par des options de
+// compilation que Cargo ne transmet pas d'un dépôt à ses clients : chaque
+// client doit poser lui-même celles des familles qu'il active (`aead` :
+// `poly1305` et `chacha20` ; `sign` : `curve25519-dalek` ; les autres
+// familles n'en demandent aucune). Sans elles, la construction s'arrête ici
+// avec la marche à suivre, au lieu de planter.
 #[cfg(all(
     target_arch = "x86_64",
     target_os = "none",
-    not(all(
-        poly1305_backend = "soft",
-        chacha20_backend = "soft",
-        curve25519_dalek_backend = "serial"
-    ))
+    feature = "aead",
+    not(all(poly1305_backend = "soft", chacha20_backend = "soft"))
 ))]
 compile_error!(
-    "onyx-crypto sur x86_64-unknown-none : moteurs portables exigés (rustc 1.96.0 plante sur \
-     poly1305 AVX2 et sur le dorsal vectoriel de curve25519-dalek). Ajouter à \
-     .cargo/config.toml : [target.x86_64-unknown-none] rustflags = [\"--cfg\", \
-     'poly1305_backend=\"soft\"', \"--cfg\", 'chacha20_backend=\"soft\"', \"--cfg\", \
-     'curve25519_dalek_backend=\"serial\"']"
+    "onyx-crypto (aead) sur x86_64-unknown-none : moteurs portables exigés (rustc 1.96.0 plante \
+     sur poly1305 AVX2). Ajouter à .cargo/config.toml : [target.x86_64-unknown-none] rustflags = \
+     [\"--cfg\", 'poly1305_backend=\"soft\"', \"--cfg\", 'chacha20_backend=\"soft\"']"
+);
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    feature = "sign",
+    not(curve25519_dalek_backend = "serial")
+))]
+compile_error!(
+    "onyx-crypto (sign) sur x86_64-unknown-none : moteurs portables exigés (rustc 1.96.0 plante \
+     sur le dorsal vectoriel de curve25519-dalek). Ajouter à .cargo/config.toml : \
+     [target.x86_64-unknown-none] rustflags = [\"--cfg\", 'curve25519_dalek_backend=\"serial\"']"
 );
 
 extern crate alloc;
 
+#[cfg(feature = "aead")]
 pub mod aead;
+#[cfg(feature = "password")]
 pub mod argon;
+#[cfg(feature = "hash")]
 pub mod digest;
+mod domain;
 mod error;
+#[cfg(feature = "kdf")]
 pub mod kdf;
+#[cfg(feature = "random")]
 pub mod rng;
 pub mod secret;
+#[cfg(feature = "sign")]
 pub mod sign;
 
+#[cfg(feature = "password")]
 pub use argon::KdfParams;
+pub use domain::Domain;
 pub use error::CryptoError;
-pub use kdf::{Domain, hkdf_sha256_for_vectors, hkdf_sha512, scrub_stack};
+#[cfg(feature = "kdf")]
+pub use kdf::{hkdf_sha256_for_vectors, hkdf_sha512, hkdf_sha512_for_vectors};
+#[cfg(feature = "random")]
 pub use rng::{RandomError, RandomSource};
-pub use secret::{Key32, SecretBytes};
+pub use secret::{Key32, SecretBytes, scrub_stack};

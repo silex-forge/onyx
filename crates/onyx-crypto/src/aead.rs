@@ -36,7 +36,7 @@ use chacha20poly1305::aead::AeadInOut;
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Tag, XChaCha20Poly1305, XNonce};
 use core::fmt;
 
-use crate::{CryptoError, Key32, RandomSource, SecretBytes, kdf::scrub_stack};
+use crate::{CryptoError, Key32, RandomSource, SecretBytes, scrub_stack};
 
 /// Longueur d'un nonce.
 pub const NONCE_LEN: usize = 24;

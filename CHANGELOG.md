@@ -1,5 +1,54 @@
 # Journal des versions d'Onyx
 
+## 0.3.0 — 2026-12-11 · « La taille »
+
+- Une fonctionnalité Cargo par famille, **aucune par défaut** (décision du
+  contrôleur, conception N6) : `hash` (SHA-256, `ct_eq`), `kdf`
+  (HKDF-SHA-512), `password` (Argon2id), `random` (`RandomSource`, clés
+  tirées de l'aléa), `aead` (XChaCha20-Poly1305, active `random`) et `sign`
+  (Ed25519). Le socle (`Key32`, `SecretBytes`, `Domain`, `scrub_stack`,
+  `CryptoError`) est toujours compilé et ne tire que `zeroize`. Un client
+  nomme ses familles : `default-features = false, features = [...]`.
+  **Rupture** pour un client de 0.2.0, qui ne recevait tout que par défaut.
+- `Domain` et `scrub_stack` passent au socle (chemins `onyx_crypto::Domain`
+  et `onyx_crypto::scrub_stack` inchangés ; `kdf::Domain`,
+  `kdf::scrub_stack` et `kdf::SCRUB_BYTES` deviennent `onyx_crypto::Domain`,
+  `onyx_crypto::scrub_stack` et `secret::SCRUB_BYTES`).
+- Garde de la cible sans `std` par famille : `aead` n'exige que les moteurs
+  portables de `poly1305` et `chacha20`, `sign` que le dorsal `serial` de
+  `curve25519-dalek` ; `hash`, `kdf`, `password` et `random` n'exigent rien.
+  `check.sh` prouve chaque refus (`cargo check`) et chaque construction avec
+  les seules options de la famille (`cargo build`, par LLVM).
+- `check.sh` et la CI construisent, testent, documentent et compilent sans
+  `std` dix combinaisons : le socle seul, chaque famille seule, toutes
+  ensemble, celle de Géode (`sign`, `hash`) et celle d'Obsidienne
+  (`password`, `kdf`, `aead`, `random`, `hash`) ; tests réorganisés en
+  modules par famille ; pas de cache incrémental dans la porte.
+- Vecteurs de **Wycheproof** (C2SP, révision `c0cfeee`, Apache-2.0, fichiers
+  JSON copiés tels quels avec leur licence ; provenance dans NOTICE) : 210
+  Ed25519, 315 XChaCha20-Poly1305, 86 HKDF-SHA-256, 83 HKDF-SHA-512, tous
+  jugés, décompte vérifié. Un seul écart, voulu : les 29 vecteurs Ed25519
+  « acceptables » (clés de petit ordre ou à torsion) sont refusés, par la
+  clé (N3) ; un test vérifie groupe par groupe que ce sont les seules clés
+  refusées. Lecteur JSON de test écrit pour eux, sans dépendance.
+- `hkdf_sha512_for_vectors` (cachée) : HKDF-SHA-512 de longueur et d'`info`
+  libres par le chemin même de `hkdf_sha512` ; `hkdf_sha256_for_vectors`
+  rend désormais `CryptoError::Length` au lieu d'une sortie mise à zéro.
+- Ardoise : nonce **aléatoire rangé dans le pointeur**, décidé par le
+  contrôleur (N7), inscrit dans la feuille de route avec l'interface
+  détachée sur place prévue en 0.4.0 ; chiffrement des noms de fichiers
+  inscrit comme besoin d'Ardoise, deux constructions proposées (déterministe
+  résistante au mauvais usage, ou nonce stocké), avec ce que chacune révèle
+  et coûte.
+- Feuille de route par client (fonctionnalités, crates tirées, options de la
+  cible sans `std`) et marche à suivre de Géode sur 0.3.0 ; README,
+  conception, dépendances à jour.
+- Vérifications : `check.sh` vert ; Miri vert sur 47 tests (Wycheproof à un
+  vecteur sur 25) ; `cargo mutants` : 90 mutants, 48 tués, 42 non viables,
+  aucun manqué — ce que `cargo mutants` engendre (corps de fonction,
+  opérateurs), pas le retrait d'un appel d'effacement ou de balayage, que
+  ses mutants ne couvrent pas.
+
 ## 0.2.0 — 2026-12-11 · « Le sceau »
 
 - Signatures Ed25519 pour Géode, Galet et la mise à jour du système

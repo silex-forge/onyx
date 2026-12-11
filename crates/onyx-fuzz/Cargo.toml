@@ -11,8 +11,9 @@ publish.workspace = true
 # `hkdf` et `sha2` servent de référence : la cible `hkdf_parts` compare
 # l'enveloppe d'Onyx à la crate nue appelée autrement ; `curve25519-dalek`,
 # à la cible `ed25519_key`, pour un prédicat de validité écrit autrement.
+# Le banc exerce toutes les familles d'Onyx.
 [dependencies]
-onyx-crypto = { path = "../onyx-crypto" }
+onyx-crypto = { path = "../onyx-crypto", features = ["aead", "hash", "kdf", "password", "random", "sign"] }
 curve25519-dalek.workspace = true
 hkdf.workspace = true
 sha2.workspace = true

@@ -13,11 +13,16 @@
     clippy::indexing_slicing,
     clippy::arithmetic_side_effects
 )]
+#![cfg(any(feature = "kdf", feature = "password"))]
 
 use std::collections::HashMap;
+#[cfg(feature = "kdf")]
 use std::sync::OnceLock;
 
-use onyx_crypto::{Domain, KdfParams, argon, hkdf_sha512};
+#[cfg(feature = "kdf")]
+use onyx_crypto::{Domain, hkdf_sha512};
+#[cfg(feature = "password")]
+use onyx_crypto::{KdfParams, argon};
 
 const HKDF: &str = include_str!("../../../tests/vecteurs/hkdf.txt");
 const ARGON2ID: &str = include_str!("../../../tests/vecteurs/argon2id.txt");
@@ -55,6 +60,7 @@ fn provenance_written_in_each_file() {
 }
 
 #[test]
+#[cfg(feature = "kdf")]
 fn hkdf_like_openssl() {
     // Le domaine d'Onyx est l'`info` entière du vecteur ; `Domain` veut une
     // étiquette statique : les `info` décodées vivent dans un statique (et
@@ -78,6 +84,7 @@ fn hkdf_like_openssl() {
 /// Argon2id à 64 et 256 Mio : des heures sous Miri, dont l'interprétation
 /// n'apporterait rien de plus que le vecteur de la RFC 9106.
 #[test]
+#[cfg(feature = "password")]
 #[cfg_attr(miri, ignore)]
 fn argon2id_like_the_c_reference() {
     let cases = blocks(ARGON2ID);

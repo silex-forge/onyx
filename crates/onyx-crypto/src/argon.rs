@@ -3,7 +3,7 @@
 
 use argon2::{Algorithm, Argon2, AssociatedData, ParamsBuilder, Version};
 
-use crate::{CryptoError, Key32, kdf::scrub_stack};
+use crate::{CryptoError, Key32, scrub_stack};
 
 /// Mémoire minimale, en Kio (64 Mio : plancher d’Onyx pour toute dérivation
 /// de mot de passe).

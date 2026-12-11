@@ -28,9 +28,14 @@ fn accessors() {
 }
 
 #[test]
+#[cfg(feature = "random")]
+fn random_error_is_described_in_french() {
+    assert_eq!(onyx_crypto::RandomError.to_string(), "aléa indisponible");
+}
+
+#[test]
 fn errors_are_described_in_french() {
-    use onyx_crypto::{CryptoError, RandomError};
-    assert_eq!(RandomError.to_string(), "aléa indisponible");
+    use onyx_crypto::CryptoError;
     for (e, text) in [
         (CryptoError::Authentication, "authentification refusée"),
         (CryptoError::KdfParams, "paramètres d'Argon2id hors bornes"),

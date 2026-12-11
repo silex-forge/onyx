@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Porte de qualité d'Onyx : documents, format, lints, tests, documentation,
-# construction sans `std` et garde du plantage de rustc, absence de code C,
-# fuzzing court, Miri. Chaque étape vérifie ce qui existe. Construction
+# chaque combinaison de fonctionnalités (familles seules, toutes, celles des
+# clients), construction sans `std` et garde du plantage de rustc, absence
+# de code C, fuzzing court, Miri. Chaque étape vérifie ce qui existe. Construction
 # reproductible : Cargo.lock versionné, toute commande en `--locked`.
 # Usage : ./check.sh                    (tout)
 #         ./check.sh --no-miri          (sans Miri, pour itérer vite)
@@ -21,6 +22,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-2}"
+# Pas de cache incrémental : une porte se passe d'un trait, et ce cache
+# coûte des centaines de Mio de disque par combinaison de fonctionnalités.
+export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 
 # Chaîne nocturne figée qui porte Miri (la chaîne stable vient de
 # `rust-toolchain.toml`).
@@ -56,29 +60,61 @@ if [[ "$MODE" != "--miri-only" ]]; then
     step "cargo doc (avertissements refusés)"
     RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps --quiet
 
-    # Dans l'espace de travail, le banc de fuzzing tire `std` : seule une
-    # construction pour une cible sans `std` prouve que la bibliothèque
-    # reste `no_std` + `alloc`. Elle prend les moteurs portables de
-    # `.cargo/config.toml`.
-    step "construction no_std (x86_64-unknown-none)"
-    cargo build --locked --quiet -p onyx-crypto --target x86_64-unknown-none
+    # Fonctionnalités : une par famille, aucune par défaut. Chaque
+    # combinaison passe clippy, les tests, la documentation et la
+    # construction sans `std` (moteurs portables de `.cargo/config.toml`) :
+    # le socle seul, chaque famille seule, toutes ensemble, et celle de
+    # chaque client. Dans l'espace de travail, le banc de fuzzing tire `std` :
+    # seule une construction pour une cible sans `std` prouve que la
+    # bibliothèque reste `no_std` + `alloc`.
+    combos=(
+        ""
+        hash kdf password random aead sign
+        "aead,hash,kdf,password,random,sign"
+        "hash,sign"                     # Géode
+        "aead,hash,kdf,password,random" # Obsidienne
+    )
+    for features in "${combos[@]}"; do
+        step "fonctionnalités [${features:-socle seul}] : clippy, tests, doc, no_std"
+        one=(--locked -p onyx-crypto --no-default-features --features "$features")
+        cargo clippy "${one[@]}" --all-targets -- -D warnings
+        cargo test "${one[@]}" --quiet
+        RUSTDOCFLAGS="-D warnings" cargo doc "${one[@]}" --no-deps --quiet
+        cargo build "${one[@]}" --quiet --target x86_64-unknown-none
+    done
 
-    # Garde du plantage de rustc 1.96.0 (SIGILL sur `poly1305` AVX2 pour
-    # x86_64-unknown-none) : sans les moteurs portables, onyx-crypto doit
-    # refuser de se construire avec la marche à suivre. `cargo check` ne
-    # passe pas par LLVM : la garde se vérifie sans déclencher le plantage.
-    # `RUSTFLAGS` vide remplace les options de `.cargo/config.toml`.
-    step "garde : moteurs portables exigés sur x86_64-unknown-none"
-    if garde="$(RUSTFLAGS="" cargo check --locked --quiet -p onyx-crypto \
-        --target x86_64-unknown-none --target-dir target/garde 2>&1)"; then
-        echo "onyx-crypto se construit sans moteurs portables : la garde a disparu" >&2
-        exit 1
-    fi
-    if ! grep -q "moteurs portables exigés" <<<"$garde"; then
-        echo "échec inattendu de la construction sans moteurs portables :" >&2
-        echo "$garde" >&2
-        exit 1
-    fi
+    # Garde du plantage de rustc 1.96.0 (SIGILL sur `poly1305` AVX2 et sur
+    # le dorsal vectoriel de `curve25519-dalek` pour x86_64-unknown-none) :
+    # une famille qui en dépend refuse de se construire sans ses moteurs
+    # portables, avec la marche à suivre ; avec ses seules options, elle se
+    # construit (par LLVM, `cargo build`) ; les autres familles n'en
+    # demandent aucune. `cargo check` ne passe pas par LLVM : le refus se
+    # vérifie sans déclencher le plantage. `RUSTFLAGS` remplace les options
+    # de `.cargo/config.toml`.
+    step "garde : chaque famille n'exige que ses moteurs portables sur x86_64-unknown-none"
+    nostd=(--locked --quiet -p onyx-crypto --no-default-features --target x86_64-unknown-none
+        --target-dir target/garde)
+    refused() {
+        local features=$1 flags=$2 out
+        if out="$(RUSTFLAGS="$flags" cargo check "${nostd[@]}" --features "$features" 2>&1)"; then
+            echo "onyx-crypto [$features] se construit sans ses moteurs portables : la garde a disparu" >&2
+            exit 1
+        fi
+        if ! grep -q "($features) sur x86_64-unknown-none : moteurs portables exigés" <<<"$out"; then
+            echo "échec inattendu de onyx-crypto [$features] sans moteurs portables :" >&2
+            echo "$out" >&2
+            exit 1
+        fi
+    }
+    soft_aead='--cfg poly1305_backend="soft" --cfg chacha20_backend="soft"'
+    soft_sign='--cfg curve25519_dalek_backend="serial"'
+    refused aead ""
+    refused aead "$soft_sign"
+    refused sign ""
+    refused sign "$soft_aead"
+    RUSTFLAGS="$soft_aead" cargo build "${nostd[@]}" --features aead
+    RUSTFLAGS="$soft_sign" cargo build "${nostd[@]}" --features sign
+    RUSTFLAGS="" cargo build "${nostd[@]}" --features hash,kdf,password,random
 
     # Aucun code C (décision du 2026-12-11) : ni crate `*-sys`, ni liaison
     # FFI, ni outil de construction de C (`cc`, `cmake`, `bindgen`,

@@ -12,3 +12,15 @@ d'audit, dans docs/dependencies.md. Le générateur SplitMix64 du banc de
 fuzzing suit la publication de Steele, Lea et Flood (OOPSLA 2014). Les
 normes citées (RFC 8439, RFC 5869, RFC 9106, RFC 8032, RFC 8452,
 draft-irtf-cfrg-xchacha, FIPS 180-4) le sont par référence, sans copie.
+
+Vecteurs de test de Wycheproof
+------------------------------
+tests/vecteurs/wycheproof/ contient, sans aucun changement, quatre fichiers
+du projet Wycheproof (C2SP), répertoire testvectors_v1/ :
+ed25519_test.json, xchacha20_poly1305_test.json, hkdf_sha256_test.json,
+hkdf_sha512_test.json.
+  Provenance : https://github.com/C2SP/wycheproof
+  Révision   : c0cfeee0654850a5f407628a00381e6e685227cd (2026-11-29)
+  Licence    : Apache License 2.0, copiée dans
+               tests/vecteurs/wycheproof/LICENSE
+Ce sont des données de test publiques ; aucune clé réelle.

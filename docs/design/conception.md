@@ -36,7 +36,24 @@ domaine d'un client, ni format de fichier. Ces choses vivent chez le client
 - Lints refusés dans la bibliothèque : arithmétique qui déborde, indexation,
   `unwrap`, `expect`, `panic`, conversions qui tronquent.
 
-## 3. Interface (0.2.0)
+## 3. Interface (0.3.0)
+
+Chaque famille est une fonctionnalité Cargo, **aucune n'est active par
+défaut** (N6) : un client ne compile que ce qu'il emploie.
+
+| Fonctionnalité | Modules | Crates tirées |
+|---|---|---|
+| (socle, toujours) | `Key32`, `SecretBytes`, `Domain`, `scrub_stack`, `CryptoError` | `zeroize` |
+| `hash` | `digest` | `sha2`, `subtle` |
+| `kdf` | `kdf` | `hkdf`, `sha2` |
+| `password` | `argon` | `argon2` |
+| `random` | `rng`, `Key32::random`, `SigningKey::random` (avec `sign`) | — |
+| `aead` | `aead` ; active `random`, seul moyen de faire naître un nonce | `chacha20poly1305` |
+| `sign` | `sign` | `ed25519-dalek`, `curve25519-dalek` |
+
+Les variantes de `CryptoError` existent quelles que soient les
+fonctionnalités : un `match` d'un client ne dépend pas de ce qu'un autre
+client active dans le même arbre (Cargo unifie les fonctionnalités).
 
 | Élément | Rôle |
 |---|---|
@@ -59,10 +76,12 @@ domaine d'un client, ni format de fichier. Ces choses vivent chez le client
 | `scrub_stack` | réécrit 16 Kio de pile morte, après chaque dérivation |
 | `CryptoError` | refus sans donnée : la nature, jamais le détail |
 
-Cinq fonctions cachées de la documentation (`*_for_vectors`) rejouent les
-vecteurs officiels de primitives qu'Onyx n'offre pas encore autrement
-(ChaCha20-Poly1305 à nonce de 12 octets, HKDF-SHA-256, Argon2id complet,
-Ed25519 sans domaine en signature et en vérification).
+Six fonctions cachées de la documentation (`*_for_vectors`) rejouent les
+vecteurs publics de primitives qu'Onyx n'offre pas encore autrement
+(ChaCha20-Poly1305 à nonce de 12 octets, HKDF-SHA-256, HKDF-SHA-512 de
+longueur et d'`info` libres par le chemin même de `hkdf_sha512`, Argon2id
+complet, Ed25519 sans domaine en signature et en vérification). Les deux
+HKDF rendent `CryptoError::Length` au-delà de 255 blocs.
 Elles disparaîtront quand de vrais usages, TLS en tête, les remplaceront.
 
 ## 4. Invariants garantis par construction
@@ -209,13 +228,18 @@ moteurs portables, par `--cfg poly1305_backend="soft"`,
 L'hôte garde les moteurs SIMD, choisis à l'exécution.
 
 Ces options vivent dans `.cargo/config.toml`, que Cargo **ne transmet pas**
-aux clients. D'où la garde de `lib.rs` : sur cette cible, sans les deux
-options, `onyx-crypto` s'arrête par `compile_error!` avec la marche à suivre.
-`check.sh` vérifie les deux faces : la construction avec les options passe,
-et `cargo check` sans elles (`RUSTFLAGS` vide) échoue avec ce message. Le
-contrôle passe par `cargo check`, qui n'appelle pas LLVM : il ne déclenche
-pas le plantage. Coût : AEAD plus lent sur cette cible. Silex aura le même
-besoin tant que le défaut existe ; à revoir à chaque changement de chaîne.
+aux clients. D'où la garde de `lib.rs`, **par famille** depuis 0.3.0 : sur
+cette cible, `aead` sans `poly1305_backend="soft"` et
+`chacha20_backend="soft"`, ou `sign` sans `curve25519_dalek_backend="serial"`,
+arrêtent `onyx-crypto` par `compile_error!` avec la marche à suivre ; les
+autres familles n'exigent rien. `check.sh` vérifie chaque face : `aead` et
+`sign` refusées sans leurs options (et avec les seules options de l'autre),
+par `cargo check`, qui n'appelle pas LLVM et ne déclenche donc pas le
+plantage ; `aead` et `sign` construites (`cargo build`, par LLVM) avec leurs
+seules options ; `hash`, `kdf`, `password` et `random` construites sans
+aucune option. Coût : AEAD et Ed25519 plus lents sur cette cible. Silex aura
+le même besoin tant que le défaut existe ; à revoir à chaque changement de
+chaîne.
 
 ## 8. Vecteurs et leur provenance
 
@@ -225,6 +249,9 @@ besoin tant que le défaut existe ; à revoir à chaque changement de chaîne.
 | `tests/signature.rs` | Ed25519 : TEST 1 à 3 ; cas limites (huit points de petit ordre, clé à torsion, encodages `y + p`, point hors courbe, `S + ℓ`, chaque bit retourné) | RFC 8032 §7.1 ; cas limites construits dans le test à partir des constantes publiques de `curve25519-dalek` (`EIGHT_TORSION`) et de `p` et `ℓ`, d'après Chalkias, Garillot et Nikolaenko, *Taming the many EdDSAs* (2020) |
 | `tests/vecteurs/hkdf.txt` | 8 cas HKDF-SHA-512, L = 32 | engendré une fois hors du dépôt par OpenSSL, au moyen de Python 3.14.10 et `cryptography` 50.0.2 (OpenSSL 4.1.0 du 23 octobre 2026) |
 | `tests/vecteurs/argon2id.txt` | 4 cas Argon2id v0x13, L = 32, 64 et 256 Mio | engendré une fois hors du dépôt par la référence C d'Argon2 (paquet Arch `argon2` 20190702-7), recoupée par OpenSSL (mêmes versions que ci-dessus) |
+| `tests/vecteurs/wycheproof/ed25519_test.json` | 210 vecteurs Ed25519 de vérification (111 clés) | Wycheproof (C2SP), révision `c0cfeee0654850a5f407628a00381e6e685227cd` du 2026-11-29, `testvectors_v1/`, Apache-2.0, copié tel quel |
+| `tests/vecteurs/wycheproof/xchacha20_poly1305_test.json` | 315 vecteurs XChaCha20-Poly1305 | idem |
+| `tests/vecteurs/wycheproof/hkdf_sha256_test.json`, `hkdf_sha512_test.json` | 86 et 83 vecteurs HKDF | idem |
 
 Le générateur appelle OpenSSL et la référence C : il n'est pas versé au
 dépôt (D28). Ses sorties le sont, avec les outils et leurs versions en tête
@@ -232,6 +259,35 @@ de chaque fichier ; un test vérifie que cette tête est présente. Les
 étiquettes `obsidienne.*` de `hkdf.txt` ne sont que des octets : ce sont les
 domaines du premier client, gardés pour que les deux dépôts recoupent les
 mêmes valeurs. Toutes ces valeurs sont des **vecteurs de test**.
+
+**Wycheproof** (`tests/wycheproof.rs`, depuis 0.3.0). Les fichiers JSON sont
+copiés sans changement, avec la licence du projet
+(`tests/vecteurs/wycheproof/LICENSE`) et leur révision dans NOTICE ; un
+lecteur JSON de test d'une centaine de lignes les lit (plutôt que six crates
+de plus dans l'arbre des tests). Chaque vecteur est jugé, aucun n'est sauté
+en silence, et le nombre lu égale le nombre annoncé par le fichier :
+
+| Fichier | Accepté | Refusé | Inexprimable (refusé par le type) |
+|---|---|---|---|
+| Ed25519 | 117 (tous les valides) | 81 : 64 invalides moins 12 inexprimables, plus les 29 « acceptables » | 12 : signatures de 63 octets ou moins, ou suivies d'octets de trop (`TruncatedSignature`, `SignatureWithGarbage`, `CompressedSignature`) ; `Signature` ne porte que 64 octets |
+| XChaCha20-Poly1305 | 246 (tous les valides) : `open` rend le clair, `seal` sous le même nonce rend le même chiffré | 60 (étiquette ou chiffré modifiés) : `Authentication` | 9 : nonces de 0 à 32 octets autres que 24 (`InvalidNonceSize`) ; `open` ne prend que `[u8; 24]` |
+| HKDF-SHA-256 (par la même crate) | 83 | 3 (sortie au-delà de 255 blocs) : `Length` | 0 |
+| HKDF-SHA-512 (chemin de `hkdf_sha512`) | 80, dont ceux de 32 octets à `info` non vide repassés par `hkdf_sha512` elle-même | 3 : `Length` | 0 |
+
+**Écart avec Wycheproof, voulu** : les 29 vecteurs Ed25519 « acceptables »
+(21 à clé `MixedOrderPublicKey`, 8 à clé `SmallOrderPublicKey`, signature
+juste pour l'équation avec cofacteur) sont **refusés**, et c'est la clé
+elle-même qui l'est (`InvalidKey`, N3) : une clé honnête, `[s]B`, n'a jamais
+de composante de torsion. Wycheproof admet ce choix (« implementations may
+reject them under a stricter subgroup policy »). Un test vérifie, groupe par
+groupe, que les clés refusées par Onyx sont exactement celles de ces
+vecteurs. Aucun autre écart. ChaCha20-Poly1305 à nonce de 12 octets n'est
+pas rejoué par Wycheproof : Onyx n'en offre pas l'ouverture (TLS, plus
+tard).
+
+Sous Miri, un vecteur Wycheproof sur 25 seulement (l'interprète est des
+milliers de fois plus lent) ; les en-têtes et le décompte sont vérifiés en
+entier.
 
 ## 9. Audit
 
@@ -311,6 +367,31 @@ le traiter, sous peine de ne pas compiler ; une signature n'est valide que
 si toutes ses moitiés présentes le sont, et la clé et la signature doivent
 avoir les mêmes moitiés. *Coût* : aucun aujourd'hui.
 
+### N6 — Une fonctionnalité Cargo par famille, aucune par défaut (0.3.0)
+
+Décision du contrôleur, pour la légèreté. `hash`, `kdf`, `password`,
+`random`, `aead` (qui active `random`) et `sign` ; le socle (types secrets,
+`Domain`, `scrub_stack`, `CryptoError`) toujours compilé, sur `zeroize`
+seul. *Raison* : Géode ne compile plus Argon2 ni ChaCha20-Poly1305, et
+`geode-format` peut ne prendre que SHA-256 ; la garde de la cible sans `std`
+n'exige que les options des familles activées. *Coût* : un client doit
+nommer ses familles ; `check.sh` construit dix combinaisons (le socle,
+chaque famille seule, toutes, et celles de Géode et d'Obsidienne) ; les
+fonctionnalités s'unifient dans un arbre, donc un client peut recevoir plus
+que ce qu'il demande, jamais moins. `ct_eq` reste dans `hash` (module
+`digest`) : un client qui compare des secrets prend `hash`. *Écarté* : un
+découpage en plusieurs crates (une révision et une porte de qualité par
+crate, pour le même effet).
+
+### N7 — Nonce d'Ardoise aléatoire, rangé dans le pointeur (2026-12-11)
+
+Décision du contrôleur sur le dossier de 0.2.0 : construction A de la
+[feuille de route](feuille-de-route.md#31-nonce--décidé--aléatoire-rangé-dans-le-pointeur),
+24 octets d'aléa par étendue rangés dans le pointeur avec l'étiquette.
+*Raison* : ne dépend d'aucune garantie de non-réécriture. *Coût* : 24
+octets par pointeur, un tirage d'aléa par étendue. L'interface détachée sur
+place viendra en 0.4.0, avec le même `Nonce`.
+
 ## Sources
 
 Consultées le 2026-12-11.
@@ -331,3 +412,6 @@ Consultées le 2026-12-11.
   2020.
 - RFC 8439, RFC 5869, RFC 9106, RFC 8032, draft-irtf-cfrg-xchacha-03,
   FIPS 180-4.
+- Wycheproof (C2SP), `testvectors_v1/`, révision
+  `c0cfeee0654850a5f407628a00381e6e685227cd` :
+  <https://github.com/C2SP/wycheproof>
