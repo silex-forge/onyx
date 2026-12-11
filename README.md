@@ -1,0 +1,131 @@
+# Onyx
+
+**La couche cryptographique commune de Silex.** L'onyx est la pierre dans
+laquelle on gravait les sceaux : Onyx scelle, dérive et vérifie pour tout le
+système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
+ses projets portent des noms de pierres et vivent sous
+[`silex-forge`](https://github.com/silex-forge).
+
+**État : 0.1.0 — extraction d'Obsidienne, aucune fonction nouvelle.** Onyx
+est sorti du dépôt du coffre de mots de passe
+[Obsidienne](https://github.com/silex-forge/obsidienne), son premier client,
+avec son historique. Ce n'est pas une bibliothèque prête pour la production.
+
+## À lire avant tout : l'état d'audit
+
+**Aucune des primitives Rust qu'Onyx enveloppe n'a d'audit publié à sa
+version employée.** La seule exception sourcée est partielle :
+`chacha20poly1305` a été audité par NCC Group en 2020, sur la série 0.3 ;
+Onyx emploie la 0.11. `argon2`, `hkdf`, `sha2`, `subtle` et `zeroize`
+n'ont, à notre connaissance, aucun audit publié. Onyx lui-même n'a jamais
+été audité.
+
+Ce qui compense, sans remplacer un audit :
+
+- versions **figées exactement** (`=X.Y.Z`) et `Cargo.lock` versionné ;
+- vecteurs officiels (RFC 8439, draft XChaCha A.3.1, RFC 5869, RFC 9106,
+  FIPS 180-4) ;
+- vecteurs indépendants, engendrés une fois hors du dépôt par OpenSSL et la
+  référence C d'Argon2, dont la provenance est écrite dans chaque fichier ;
+- fuzzing déterministe, mutations, Miri.
+
+**Un audit est exigé avant toute version 1.0.**
+
+## Ce qu'Onyx garantit par construction
+
+- **Un nonce ne sert qu'une fois** : `aead::Nonce` ne naît que de 24 octets
+  d'aléa, ne se copie ni ne se clone, et `seal` le consomme ; le
+  réutiliser ne compile pas.
+- **La séparation de domaine est obligatoire** : toute dérivation HKDF nomme
+  un `Domain`, étiquette non vide placée en tête de `info`.
+- **Les clés s'effacent et ne s'impriment pas** : `Key32` et `SecretBytes`
+  sont effacées à la libération, ne sont ni `Clone` ni `Copy`, et leur
+  `Debug` ne montre que leur forme. La pile morte des dérivations est
+  réécrite, et un test mesure qu'il n'y reste aucune copie.
+- **L'aléa refuse sans entropie** : toute fonction qui tire de l'aléa rend
+  une erreur si la source fournie par l'appelant refuse, jamais une valeur
+  faible.
+- **Les comparaisons de secrets sont à temps constant** (`digest::ct_eq`).
+- **Argon2id refuse les paramètres faibles** : 64 Mio et trois passes au
+  minimum.
+- `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, **aucun code C** :
+  ni crate `-sys`, ni `cc`, `cmake`, `bindgen` ou `pkg-config` dans l'arbre,
+  vérifié par `cargo tree` pour l'hôte et pour `x86_64-unknown-none`.
+
+## Ce qu'Onyx ne garantit pas
+
+- **Les canaux auxiliaires matériels** : consommation, rayonnement, fautes
+  provoquées, caches partagés au-delà de ce que les crates employées
+  évitent. Le temps constant est celui que promettent les crates, pas une
+  mesure.
+- **L'audit** : voir plus haut.
+- **La qualité de l'aléa** : Onyx refuse une source qui refuse ; il ne peut
+  pas reconnaître une source qui ment.
+- **L'usage hors de son interface** : les fonctions `*_for_vectors`,
+  cachées de la documentation, ne servent qu'aux vecteurs officiels.
+
+## Ce qu'il y a dedans (0.1.0)
+
+| Module | Contenu | Crate tierce |
+|---|---|---|
+| `aead` | XChaCha20-Poly1305, nonce à usage unique | `chacha20poly1305` =0.11.0 |
+| `kdf` | HKDF-SHA-512 à domaine obligatoire, balayage de pile | `hkdf` =0.13.0, `sha2` =0.11.3 |
+| `argon` | Argon2id v0x13 à paramètres bornés | `argon2` =0.6.0 |
+| `digest` | SHA-256, comparaison à temps constant | `sha2`, `subtle` =2.6.1 |
+| `secret` | `Key32`, `SecretBytes` | `zeroize` =1.9.2 |
+| `rng` | `RandomSource`, fournie par l'appelant | — |
+
+La suite, client par client (Ed25519 et hachage en flux pour Géode,
+chiffrement par étendue pour Ardoise, hachage de mot de passe stockable pour
+les comptes, puis TLS et SSH), est dans la
+[feuille de route](docs/design/feuille-de-route.md).
+
+## Employer Onyx
+
+Onyx n'est pas publié sur crates.io. Un client le prend par révision git
+exacte, notée dans un fichier de révision que sa porte de qualité recoupe
+avec `Cargo.toml` et `Cargo.lock` (c'est ce que fait Obsidienne) :
+
+```toml
+onyx-crypto = { git = "https://github.com/silex-forge/onyx", rev = "<SHA complet>" }
+```
+
+**Sur `x86_64-unknown-none`**, rustc 1.96.0 plante (SIGILL dans LLVM) en
+compilant le moteur AVX2 de `poly1305`. Le contournement, des moteurs
+portables, est une option de compilation que Cargo ne transmet pas d'un
+dépôt à ses clients. Chaque client la pose dans son `.cargo/config.toml` :
+
+```toml
+[target.x86_64-unknown-none]
+rustflags = ["--cfg", 'poly1305_backend="soft"', "--cfg", 'chacha20_backend="soft"']
+```
+
+Sans elle, `onyx-crypto` refuse de se construire sur cette cible et affiche
+cette marche à suivre, au lieu de laisser rustc planter.
+
+## Vérifier
+
+```sh
+./check.sh             # tout : documents, fmt, clippy, tests, doc, no_std,
+                       # garde, aucun C, fuzzing court, Miri
+./check.sh --no-miri   # sans Miri
+```
+
+Chaîne stable 1.96.0 (`rust-toolchain.toml`) ; Miri sur la chaîne nocturne
+figée `nightly-2026-12-06`. Le banc `onyx-fuzz` rejoue tout échec par sa
+graine (`onyx-fuzz <cible> --case GRAINE`).
+
+## Documents
+
+- [Conception](docs/design/conception.md) : interface, invariants, modèle de
+  menace, effacement, cible sans `std`, vecteurs et provenance, audit,
+  décisions.
+- [Feuille de route par client](docs/design/feuille-de-route.md), et ses
+  questions ouvertes.
+- [Dépendances](docs/dependencies.md) : versions, licences, état d'audit.
+- [Journal des versions](CHANGELOG.md).
+
+## Licence
+
+MIT OR Apache-2.0, au choix ([LICENSE-MIT](LICENSE-MIT),
+[LICENSE-APACHE](LICENSE-APACHE)) ; voir [NOTICE](NOTICE).

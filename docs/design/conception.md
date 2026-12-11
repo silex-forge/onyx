@@ -1,0 +1,262 @@
+# Conception d'Onyx
+
+Onyx est la couche cryptographique commune de Silex (décision D29). Ce
+document décrit son interface, ce qu'elle garantit, contre quoi, et ce
+qu'elle laisse à ses clients. La suite, client par client, est dans la
+[feuille de route](feuille-de-route.md).
+
+## 1. Rôle
+
+Un seul endroit où les primitives sont choisies, enveloppées, testées et un
+jour auditées, pour tout le système : le coffre Obsidienne (premier client),
+les comptes (`accountd`), Géode (signatures et hachage des paquets), Ardoise
+(chiffrement par utilisateur), puis TLS et SSH.
+
+Onyx **n'écrit aucune primitive**. Il enveloppe des crates du projet
+RustCrypto derrière une interface qui rend les erreurs d'usage connues
+impossibles à écrire, ou au moins impossibles à compiler sans le voir.
+
+Onyx ne connaît aucun client : ni hiérarchie de clés, ni étiquette de
+domaine d'un client, ni format de fichier. Ces choses vivent chez le client
+(par exemple `obsidienne-format` pour le coffre).
+
+## 2. Règles
+
+- **Rust seulement, aucun code C** (D28) : ni crate `-sys`, ni liaison FFI,
+  ni `cc`, `cmake`, `bindgen`, `pkg-config` dans l'arbre, dépendances de
+  développement et de construction comprises. `check.sh` le vérifie par
+  `cargo tree`, pour l'hôte et pour `x86_64-unknown-none`.
+- `#![no_std]` + `alloc` ; `#![forbid(unsafe_code)]`. Seuls des fichiers de
+  test lèvent `unsafe`, pour un allocateur de mesure et la lecture de la
+  pile morte (`tests/effacement.rs`).
+- **Jamais de cryptographie maison** : Onyx compose des primitives
+  normalisées, il n'en invente pas.
+- Versions figées exactement ; changer une version est une décision écrite
+  (nouvelle entrée du journal, vecteurs repassés, état d'audit relu).
+- Lints refusés dans la bibliothèque : arithmétique qui déborde, indexation,
+  `unwrap`, `expect`, `panic`, conversions qui tronquent.
+
+## 3. Interface (0.1.0)
+
+| Élément | Rôle |
+|---|---|
+| `RandomSource`, `RandomError` | aléa fourni par l'appelant (`rt::random` sur Silex, le système dans les outils de l'hôte, une graine fixe en test) ; `fill` remplit tout ou refuse |
+| `Key32` | clé de 32 octets, effacée, ni `Clone` ni `Copy`, `Debug` muet |
+| `SecretBytes` | octets secrets de longueur quelconque, effacés sur toute leur capacité |
+| `aead::Nonce` | nonce XChaCha20 de 24 octets, tiré de l'aléa, ni `Clone` ni `Copy`, octets lisibles avant le chiffrement |
+| `aead::seal(key, nonce, aad, plain)` | consomme le nonce ; rend `chiffré ‖ étiquette` |
+| `aead::open(key, nonce, aad, sealed)` | vérifie l'étiquette avant de rendre le clair, en `SecretBytes` |
+| `Domain` | étiquette de séparation de domaine, non vide, `'static` |
+| `hkdf_sha512(domain, salt, ikm, context)` | 32 octets ; `info` = étiquette ‖ contexte ; morceaux équivalents à leur concaténation ; sept morceaux de contexte au plus |
+| `KdfParams` | paramètres d'Argon2id, toujours dans les bornes (64 Mio à 1 Gio, 3 à 64 passes, 1 à 16 voies) |
+| `argon::argon2id(params, phrase, sel)` | 32 octets |
+| `digest::sha256`, `digest::ct_eq` | empreinte ; égalité à temps constant |
+| `scrub_stack` | réécrit 16 Kio de pile morte, après chaque dérivation |
+| `CryptoError` | refus sans donnée : la nature, jamais le détail |
+
+Trois fonctions cachées de la documentation (`*_for_vectors`) rejouent les
+vecteurs officiels de primitives qu'Onyx n'offre pas encore autrement
+(ChaCha20-Poly1305 à nonce de 12 octets, HKDF-SHA-256, Argon2id complet).
+Elles disparaîtront quand de vrais usages, TLS en tête, les remplaceront.
+
+## 4. Invariants garantis par construction
+
+| # | Invariant | Comment | Preuve |
+|---|---|---|---|
+| I1 | Un nonce aléatoire ne sert qu'une fois | `Nonce` sans `Clone` ni `Copy`, consommé par `seal` | test de documentation `compile_fail` (E0382) dans `aead` |
+| I2 | Un nonce ne naît que de l'aléa | seul constructeur : `Nonce::random` | interface ; aucun constructeur depuis des octets |
+| I3 | Toute dérivation a un domaine | `hkdf_sha512` exige un `Domain`, non vide | `empty_domain_is_refused` ; dans une constante, une étiquette vide ne compile pas |
+| I4 | Deux domaines distincts donnent deux clés distinctes, à contexte égal | l'étiquette est en tête de `info` | `domain_is_prepended_to_the_context`, cible `hkdf_parts` |
+| I5 | Sans entropie, pas de valeur | chaque tirage propage le refus de la source | `nonce_refused_without_entropy` |
+| I6 | Une clé ne se copie pas et ne s'imprime pas | ni `Clone`, ni `Copy`, `Debug` réduit à la forme | `compile_fail` (E0599) dans `secret`, `debug_shows_only_the_shape` |
+| I7 | Une clé libérée est effacée | `Drop` par `zeroize` | `secret_efface_a_la_liberation` (allocateur qui lit les blocs libérés) |
+| I8 | La pile morte ne garde pas la clé dérivée | dérivation écrite en place, puis `scrub_stack` | `pile_morte_apres_hkdf` (témoin : la crate nue en laisse) |
+| I9 | Un chiffré modifié n'est jamais ouvert | étiquette vérifiée avant de rendre le clair | `xchacha_refuses_any_changed_byte`, cible `aead_open` |
+| I10 | Argon2id ne tourne jamais sous ses planchers | `KdfParams` validé à la construction | `kdf_params_bounds`, cible `kdf_params` |
+| I11 | Comparaison de secrets à temps constant | `subtle` | `ct_eq_is_equality`, cible `ct_eq` |
+
+## 5. Modèle de menace d'une bibliothèque cryptographique
+
+L'adversaire d'Onyx n'est pas seulement celui du client : c'est aussi
+**l'appelant qui se trompe**. Chaque menace a sa défense, et sa limite.
+
+### 5.1 Mauvais usage par l'appelant
+
+*Menace* : clé passée là où l'on attend un nonce, clair confondu avec un
+chiffré, paramètres faibles, oubli de vérifier un résultat.
+*Défense* : des types distincts (`Key32`, `Nonce`, `Domain`, `KdfParams`)
+plutôt que des tableaux d'octets ; `#[must_use]` ; tout refus est une
+`Result` que l'on ne peut pas ignorer sans le voir.
+*Limite* : `Key32::from_bytes` et `SecretBytes::copy_of` acceptent tout
+octet ; la provenance d'une clé reste à l'appelant.
+
+### 5.2 Réutilisation de nonce
+
+*Menace* : avec ChaCha20-Poly1305, deux messages sous la même clé et le même
+nonce révèlent le XOR des clairs et la clé de Poly1305, donc permettent de
+forger. C'est la faute la plus grave d'un AEAD.
+*Défense* : I1 et I2. Le nonce aléatoire de 192 bits rend une collision
+négligeable même après 2^64 messages.
+*Limite* : un client qui doit dériver ses nonces (Ardoise, réécriture en
+place) sort de ce cadre ; la [feuille de route](feuille-de-route.md#3-ardoise--chiffrement-par-étendue)
+en discute, avec un type distinct pour que le cas aléatoire reste sûr.
+
+### 5.3 Confusion de clés
+
+*Menace* : une même clé employée pour deux usages (chiffrer et dériver,
+deux formats), ou deux usages qui obtiennent la même clé dérivée.
+*Défense* : I3 et I4 ; les clients dérivent chaque clé d'usage sous son
+propre domaine (`projet.usage.v1`).
+*Limite* : rien n'empêche un client d'employer une `Key32` pour deux
+algorithmes ; la règle est écrite, pas typée (piste : une clé typée par
+usage, à décider avec Ardoise).
+
+### 5.4 Données hostiles
+
+*Menace* : chiffré tronqué, étiquette fausse, nonce ou données associées
+modifiés, longueurs extrêmes, paramètres lus d'un fichier hostile.
+*Défense* : aucun chemin ne panique (lints) ; `open` refuse un chiffré plus
+court que l'étiquette ; Argon2id ne tourne que sur des `KdfParams` validés,
+donc jamais sur des paramètres lus sans contrôle ; fuzzing à propriétés
+fortes (`aead_open` : un chiffré n'est ouvert que si les quatre entrées sont
+intactes).
+*Limite* : la mémoire d'Argon2id va jusqu'à 1 Gio par construction ; c'est
+au client de borner plus bas s'il lit des paramètres d'un tiers.
+
+### 5.5 Effacement
+
+*Menace* : une clé lue après sa libération (bloc rendu à l'allocateur, pile
+morte, vidage mémoire).
+*Défense* : I7 et I8. La crate `hkdf` laisse une copie du dernier bloc de
+sortie dans ses cadres de pile morts (ticket RustCrypto/KDFs#215, [S3]) ;
+mesuré : cinq copies sans Onyx, aucune avec. `scrub_stack` réécrit 16 Kio
+sous le cadre appelant, plus que la profondeur cumulée mesurée de `hkdf`,
+`hmac`, `sha2` et `chacha20poly1305`.
+*Limite* : registres, pages déjà copiées par le système, vidages sur
+panne : c'est au système (Basalte, services marqués secrets) de les tenir.
+Sous Miri, la zone balayée n'est que de 256 octets (même code, pile
+interprétée).
+
+### 5.6 Aléa défaillant
+
+*Menace* : une source sans entropie qui rend des zéros ou rien.
+*Défense* : I5. Onyx ne tire jamais d'aléa lui-même (pas de `getrandom`) :
+tests déterministes, et une source unique par système.
+*Limite* : une source qui ment, rendant des octets prévisibles, n'est pas
+détectable ici.
+
+### 5.7 Temps et canaux auxiliaires
+
+*Menace* : comparaison d'étiquettes ou de secrets dont la durée trahit le
+contenu ; accès mémoire dépendant des secrets.
+*Défense* : comparaisons par `subtle` ; ChaCha20, Poly1305, SHA-2 et
+BLAKE2 sont sans table indexée par secret.
+*Limite* : **aucune mesure** de temps constant n'est faite ; consommation,
+rayonnement et fautes provoquées sont hors du modèle.
+
+### 5.8 Chaîne d'approvisionnement
+
+*Menace* : une version piégée, une crate qui tire du C, une mise à jour
+silencieuse.
+*Défense* : versions `=X.Y.Z`, `Cargo.lock` versionné, `--locked` partout,
+contrôle « aucun C », vecteurs indépendants à chaque changement de version.
+*Limite* : aucun audit ; la confiance va aux mainteneurs de RustCrypto.
+
+## 6. Clients et révisions
+
+Un client prend Onyx par révision git exacte, notée dans un fichier de
+révision (`onyx.rev`) que sa porte de qualité recoupe avec `Cargo.toml` et
+`Cargo.lock`. Une version d'Onyx qui change l'interface est une version
+mineure ; chaque client passe à la sienne quand il le décide.
+
+## 7. Cible sans `std` : le plantage de rustc 1.96.0
+
+Sur `x86_64-unknown-none` (sans virgule flottante matérielle), rustc 1.96.0
+plante, SIGILL dans LLVM, en compilant le moteur AVX2 de `poly1305` (constaté
+le 2026-12-11 en construisant Obsidienne). Contournement : les moteurs
+portables de `poly1305` et de `chacha20`, par
+`--cfg poly1305_backend="soft"` et `--cfg chacha20_backend="soft"`. L'hôte
+garde les moteurs SIMD, choisis à l'exécution.
+
+Ces options vivent dans `.cargo/config.toml`, que Cargo **ne transmet pas**
+aux clients. D'où la garde de `lib.rs` : sur cette cible, sans les deux
+options, `onyx-crypto` s'arrête par `compile_error!` avec la marche à suivre.
+`check.sh` vérifie les deux faces : la construction avec les options passe,
+et `cargo check` sans elles (`RUSTFLAGS` vide) échoue avec ce message. Le
+contrôle passe par `cargo check`, qui n'appelle pas LLVM : il ne déclenche
+pas le plantage. Coût : AEAD plus lent sur cette cible. Silex aura le même
+besoin tant que le défaut existe ; à revoir à chaque changement de chaîne.
+
+## 8. Vecteurs et leur provenance
+
+| Fichier ou test | Contenu | Provenance |
+|---|---|---|
+| `tests/vecteurs.rs` | ChaCha20-Poly1305, XChaCha20-Poly1305, HKDF-SHA-256, Argon2id, SHA-256 | publications : RFC 8439 §2.8.2, draft-irtf-cfrg-xchacha-03 §A.3.1, RFC 5869 annexe A, RFC 9106 §5.3, FIPS 180-4 (exemples du NIST) |
+| `tests/vecteurs/hkdf.txt` | 8 cas HKDF-SHA-512, L = 32 | engendré une fois hors du dépôt par OpenSSL, au moyen de Python 3.14.10 et `cryptography` 50.0.2 (OpenSSL 4.1.0 du 23 octobre 2026) |
+| `tests/vecteurs/argon2id.txt` | 4 cas Argon2id v0x13, L = 32, 64 et 256 Mio | engendré une fois hors du dépôt par la référence C d'Argon2 (paquet Arch `argon2` 20190702-7), recoupée par OpenSSL (mêmes versions que ci-dessus) |
+
+Le générateur appelle OpenSSL et la référence C : il n'est pas versé au
+dépôt (D28). Ses sorties le sont, avec les outils et leurs versions en tête
+de chaque fichier ; un test vérifie que cette tête est présente. Les
+étiquettes `obsidienne.*` de `hkdf.txt` ne sont que des octets : ce sont les
+domaines du premier client, gardés pour que les deux dépôts recoupent les
+mêmes valeurs. Toutes ces valeurs sont des **vecteurs de test**.
+
+## 9. Audit
+
+| Crate | Version | Audit publié |
+|---|---|---|
+| `chacha20poly1305` | 0.11.0 | NCC Group, 2020, sur la série 0.3 seulement [S1] |
+| `argon2` | 0.6.0 | aucun [S2] |
+| `hkdf`, `sha2`, `subtle`, `zeroize` | voir [dépendances](../dependencies.md) | aucun connu |
+
+Écart accepté le 2026-12-11 (question Q1 d'Obsidienne), compensé par la
+section 8 et le fuzzing. **Un audit d'Onyx et de ces crates est exigé avant
+toute version 1.0.**
+
+## 10. Décisions
+
+### D28 — Rust seulement, aucun code C
+
+Décidé par l'utilisateur le 2026-12-11 : « bibli rust... pas de C ! ».
+Reprise d'Obsidienne. La vérification croisée contre OpenSSL et la
+référence C se fait par vecteurs engendrés hors du dépôt (§8).
+*Constat* : `cpufeatures` tire `libc` seulement pour aarch64 et loongarch
+sous Linux, Android et Apple ; le contrôle l'attraperait si Silex visait
+aarch64.
+
+### D29 — La cryptographie est commune
+
+Décidé par l'utilisateur le 2026-12-11 : « Les bibli crypto serviront pour
+tout le système ». La couche écrite pour Obsidienne en devient le projet
+commun, extrait avec son historique ; l'interface ne sait rien du coffre.
+
+### N1 — Extraction sans changement d'interface (0.1.0)
+
+L'interface de 0.1.0 est octet pour octet celle d'Obsidienne 0.2.0 : le
+premier client bascule sans toucher son format. Seuls s'ajoutent la garde
+de la cible sans `std` (§7), des tests (SHA-256, `ct_eq`, provenance) et le
+banc `onyx-fuzz`.
+
+### N2 — Garde plutôt que contournement transmis
+
+Cargo ne permet pas à une bibliothèque d'imposer des options de compilation
+à ses clients. Plutôt que de laisser chaque client découvrir le plantage,
+`onyx-crypto` refuse de se construire avec la marche à suivre (§7).
+*Écarté* : dupliquer les moteurs (aucune primitive maison) ; dépendre d'une
+fonction Cargo des crates (il n'en existe pas pour ces moteurs).
+
+## Sources
+
+Consultées le 2026-12-11.
+
+- [S1] RustCrypto, `chacha20poly1305`, README (mention de l'audit de NCC
+  Group, rapport public du 2020-02-26) :
+  <https://github.com/RustCrypto/AEADs/tree/master/chacha20poly1305>
+- [S2] RustCrypto, `password-hashes`, ticket 940 (« I don't think `argon2`
+  has ever been audited », 2026-10-18) :
+  <https://github.com/RustCrypto/password-hashes/issues/940>
+- [S3] RustCrypto, `KDFs`, ticket 215 (bloc de sortie de
+  `expand_multi_info` laissé sur la pile, `hkdf` 0.12.4 et 0.13.0) :
+  <https://github.com/RustCrypto/KDFs/issues/215>
+- RFC 8439, RFC 5869, RFC 9106, draft-irtf-cfrg-xchacha-03, FIPS 180-4.

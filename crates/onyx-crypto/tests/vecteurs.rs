@@ -234,3 +234,37 @@ fn kdf_params_bounds() {
     let d = KdfParams::DEFAULT;
     assert_eq!((d.m_kib(), d.t(), d.p()), (262_144, 3, 4));
 }
+
+/// FIPS 180-4 (exemples du NIST, « SHA256.pdf ») : message vide, « abc »,
+/// et le message de 448 bits.
+#[test]
+fn fips180_sha256() {
+    use onyx_crypto::digest::sha256;
+    for (message, expected) in [
+        (
+            &b""[..],
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+        (
+            b"abc",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        ),
+        (
+            b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+        ),
+    ] {
+        assert_eq!(sha256(message).to_vec(), hex(expected));
+    }
+}
+
+#[test]
+fn ct_eq_is_equality() {
+    use onyx_crypto::digest::ct_eq;
+    assert!(ct_eq(b"", b""));
+    assert!(ct_eq(b"abc", b"abc"));
+    assert!(!ct_eq(b"abc", b"abd"));
+    assert!(!ct_eq(b"abc", b"xbc"));
+    assert!(!ct_eq(b"abc", b"ab"));
+    assert!(!ct_eq(b"", b"a"));
+}

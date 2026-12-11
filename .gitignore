@@ -1,0 +1,17 @@
+# Construction Rust
+/target/
+**/*.rs.bk
+
+# Mutations : sorties de cargo mutants
+/mutants.out*/
+
+# Clés produites par les tests (jamais de vrai secret ici)
+*.key
+*.secret
+
+# Éditeurs et système
+.idea/
+.vscode/
+*.swp
+.DS_Store
+__pycache__/

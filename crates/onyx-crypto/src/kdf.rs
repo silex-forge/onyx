@@ -5,11 +5,11 @@
 //! choisissent des étiquettes différentes ne peuvent pas obtenir la même clé.
 //!
 //! `hkdf` laisse dans ses cadres de pile morts une copie du dernier bloc de
-//! sortie (ticket RustCrypto/KDFs#215, questions Q9) ; les copies de clé que
-//! font les primitives (états HMAC, tableaux temporaires) y restent aussi.
-//! Chaque dérivation écrit directement dans la [`Key32`] rendue, puis
+//! sortie (ticket RustCrypto/KDFs#215) ; les copies de clé que font les
+//! primitives (états HMAC, tableaux temporaires) y restent aussi. Chaque
+//! dérivation écrit directement dans la [`Key32`] rendue, puis
 //! [`scrub_stack`] réécrit la zone de pile que ces cadres occupaient. La
-//! mesure de ce qui reste est le test `effacement` de `obsidienne-fuzz`.
+//! mesure de ce qui reste est le test `effacement` de cette crate.
 
 use hkdf::{Hkdf, HkdfExtract};
 use sha2::{Sha256, Sha512};

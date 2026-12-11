@@ -1,0 +1,5 @@
+# Mutations (`cargo mutants`) de la bibliothèque. Les propriétés du banc de
+# fuzzing jugent aussi chaque mutant : tous les tests de l'espace de travail
+# tournent.
+examine_globs = ["crates/onyx-crypto/src/**"]
+test_workspace = true

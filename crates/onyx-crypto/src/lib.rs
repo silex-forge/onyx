@@ -1,18 +1,35 @@
-//! Onyx : la couche cryptographique commune de Silex, ici dans le dépôt
-//! d'Obsidienne, son premier client, avant d'être extraite telle quelle.
+//! Onyx : la couche cryptographique commune de Silex.
 //!
-//! Des enveloppes sûres autour de primitives auditées ou éprouvées (aucune
-//! n'est écrite ici) : Argon2id à paramètres validés, XChaCha20-Poly1305 à
-//! nonce à usage unique par construction, HKDF-SHA-512 à séparation de
-//! domaine obligatoire, SHA-256, comparaison à temps constant, clés qui
-//! s'effacent et ne se copient ni ne s'impriment, source d'aléa fournie par
-//! l'appelant et qui peut refuser. Rien ici ne connaît le coffre.
+//! Des enveloppes sûres autour de primitives éprouvées (aucune n'est écrite
+//! ici, et aucune n'a d'audit publié à sa version employée : voir le
+//! README) : Argon2id à paramètres validés, XChaCha20-Poly1305 à nonce à
+//! usage unique par construction, HKDF-SHA-512 à séparation de domaine
+//! obligatoire, SHA-256, comparaison à temps constant, clés qui s'effacent
+//! et ne se copient ni ne s'impriment, source d'aléa fournie par l'appelant
+//! et qui peut refuser. Rien ici ne connaît un client particulier.
 //!
 //! Chaque crate tierce n'est appelée que depuis un module : `aead`
 //! (`chacha20poly1305`), `kdf` (`hkdf`, `sha2`), `argon` (`argon2`),
 //! `digest` (`sha2`, `subtle`), `secret` (`zeroize`).
 #![no_std]
 #![forbid(unsafe_code)]
+
+// Sur `x86_64-unknown-none` (sans virgule flottante matérielle), rustc
+// 1.96.0 plante (SIGILL dans LLVM) en compilant le moteur AVX2 de
+// `poly1305`. Le contournement, des moteurs portables, se choisit par des
+// options de compilation que Cargo ne transmet pas d'un dépôt à ses
+// clients : chaque client doit les poser lui-même. Sans elles, la
+// construction s'arrête ici avec la marche à suivre, au lieu de planter.
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    not(all(poly1305_backend = "soft", chacha20_backend = "soft"))
+))]
+compile_error!(
+    "onyx-crypto sur x86_64-unknown-none : moteurs portables exigés (rustc 1.96.0 plante sur \
+     poly1305 AVX2). Ajouter à .cargo/config.toml : [target.x86_64-unknown-none] rustflags = \
+     [\"--cfg\", 'poly1305_backend=\"soft\"', \"--cfg\", 'chacha20_backend=\"soft\"']"
+);
 
 extern crate alloc;
 

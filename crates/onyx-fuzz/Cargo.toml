@@ -1,0 +1,19 @@
+[package]
+name = "onyx-fuzz"
+description = "Fuzzing déterministe et propriétés d'Onyx sur l'hôte (non publiée)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# `hkdf` et `sha2` servent de référence : la cible `hkdf_parts` compare
+# l'enveloppe d'Onyx à la crate nue appelée autrement.
+[dependencies]
+onyx-crypto = { path = "../onyx-crypto" }
+hkdf.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

@@ -1,4 +1,4 @@
-//! Effacement des secrets (conception V7, Q9). Hors Miri : ces tests lisent
+//! Effacement des secrets (conception d'Onyx, §5). Hors Miri : ces tests lisent
 //! des blocs libérés et la pile morte, ce que seule la machine réelle montre.
 //! Toutes les clés sont des **vecteurs de test**.
 
@@ -25,8 +25,6 @@ use onyx_crypto::{Domain, Key32, SecretBytes, hkdf_sha512};
 
 /// Motif reconnaissable : 32 octets qu'aucun autre bloc ne contient.
 const MARK: u8 = 0xa7;
-/// Motif textuel (UTF-8 valide) pour les métadonnées.
-const TEXT_MARK: &[u8; 32] = b"MARQUE-DE-TEST-A-EFFACER-0123456";
 
 /// Allocateur qui, pendant une mesure, compte les blocs libérés contenant
 /// encore 32 octets du motif.
@@ -48,10 +46,7 @@ unsafe impl GlobalAlloc for Watch {
         if WATCHING.with(Cell::get) {
             // SAFETY : le bloc est encore à nous jusqu'au `dealloc` système.
             let block = unsafe { std::slice::from_raw_parts(ptr, layout.size()) };
-            if block
-                .windows(32)
-                .any(|w| w.iter().all(|b| *b == MARK) || w == TEXT_MARK)
-            {
+            if block.windows(32).any(|w| w.iter().all(|b| *b == MARK)) {
                 DIRTY.fetch_add(1, Ordering::SeqCst);
             }
         }
@@ -90,17 +85,6 @@ fn secret_efface_a_la_liberation() {
 }
 
 #[test]
-fn texte_efface_a_la_liberation() {
-    let mark = core::str::from_utf8(TEXT_MARK).unwrap();
-    // Témoin : une `String` ordinaire laisse le motif.
-    assert_eq!(dirty_frees(|| drop(black_box(String::from(mark)))), 1);
-    assert_eq!(
-        dirty_frees(|| drop(black_box(obsidienne_format::Text::new(mark).unwrap()))),
-        0
-    );
-}
-
-#[test]
 fn debug_ne_montre_rien() {
     let k = Key32::from_bytes([MARK; 32]);
     let s = SecretBytes::copy_of(b"vecteur de test");
@@ -110,7 +94,7 @@ fn debug_ne_montre_rien() {
 
 const SALT: &[u8] = b"sel de test";
 const IKM: &[u8] = b"cle d'entree de test, 32 octets!";
-const INFO: &[u8] = b"obsidienne.mesure.q9";
+const INFO: &[u8] = b"onyx.mesure.pile.v1";
 const STACK: usize = 64 * 1024;
 
 /// Dérivation par la crate `hkdf` nue, sans balayage de la pile.
@@ -152,13 +136,13 @@ fn measure(derive: fn(&mut [u8; 32])) -> usize {
     found
 }
 
-/// Q9 : la crate `hkdf` laisse des copies de la sortie dans la pile morte
-/// (RustCrypto/KDFs#215) ; la dérivation d'Obsidienne n'en laisse aucune.
+/// La crate `hkdf` laisse des copies de la sortie dans la pile morte
+/// (RustCrypto/KDFs#215) ; la dérivation d'Onyx n'en laisse aucune.
 #[test]
 fn pile_morte_apres_hkdf() {
     let raw = measure(derive_raw);
     let ours = measure(derive_ours);
-    eprintln!("Q9 : copies dans la pile morte — hkdf nue : {raw}, Obsidienne : {ours}");
+    eprintln!("copies dans la pile morte — hkdf nue : {raw}, Onyx : {ours}");
     // Témoin : la mesure voit bien les copies de la crate nue (si une version
     // future de `hkdf` corrige #215, ce témoin le signalera).
     assert!(raw > 0, "la mesure ne voit plus les copies de la crate nue");

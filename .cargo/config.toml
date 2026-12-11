@@ -1,0 +1,9 @@
+# Cible sans `std` ni virgule flottante matérielle : les moteurs SIMD de
+# poly1305 et chacha20 (AVX2) y font planter rustc 1.96.0 (SIGILL dans LLVM
+# en compilant poly1305). On y force les moteurs portables ; l'hôte garde
+# les moteurs SIMD choisis à l'exécution.
+[target.x86_64-unknown-none]
+rustflags = ["--cfg", 'poly1305_backend="soft"', "--cfg", 'chacha20_backend="soft"']
+# Cargo ne transmet pas ce fichier aux clients d'Onyx : chacun doit poser
+# les mêmes options, sans quoi `onyx-crypto` refuse de se construire sur
+# cette cible (garde de lib.rs, vérifiée par check.sh).
