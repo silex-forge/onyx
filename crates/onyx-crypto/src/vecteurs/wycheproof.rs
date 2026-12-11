@@ -12,25 +12,8 @@
 //! Sous Miri, un vecteur sur `STRIDE` seulement : l'interprète est des
 //! milliers de fois plus lent, et le chemin exercé est le même.
 
-// Tests : les paniques sont les échecs, l'arithmétique et l'indexation
-// portent sur des données construites ici.
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
-    clippy::cast_possible_truncation
-)]
-#![cfg(any(feature = "aead", feature = "kdf", feature = "sign"))]
-
-#[allow(dead_code)]
-mod commun;
-#[allow(dead_code)]
-#[path = "commun/json.rs"]
-mod json;
-
-use commun::hex;
+use super::prelude::*;
+use super::{hex, json};
 use json::Value;
 
 /// Un vecteur sur `STRIDE` sous Miri, tous sinon.
@@ -75,10 +58,10 @@ struct Tally {
 #[cfg(feature = "sign")]
 mod ed25519 {
     use super::{STRIDE, Tally, cases, hex, load};
-    use onyx_crypto::CryptoError;
-    use onyx_crypto::sign::{self, PublicKey, Signature};
+    use crate::CryptoError;
+    use crate::sign::{self, PublicKey, Signature};
 
-    const FILE: &str = include_str!("../../../tests/vecteurs/wycheproof/ed25519_test.json");
+    const FILE: &str = include_str!("../../../../tests/vecteurs/wycheproof/ed25519_test.json");
 
     /// Valides : acceptés. Invalides : refusés. « Acceptables » (clé de
     /// petit ordre ou à composante de torsion, signature juste pour
@@ -163,12 +146,12 @@ mod ed25519 {
 
 #[cfg(feature = "aead")]
 mod xchacha20poly1305 {
-    use super::commun::Exact;
+    use super::super::Exact;
     use super::{Tally, cases, hex, load};
-    use onyx_crypto::{CryptoError, Key32, aead};
+    use crate::{CryptoError, Key32, aead};
 
     const FILE: &str =
-        include_str!("../../../tests/vecteurs/wycheproof/xchacha20_poly1305_test.json");
+        include_str!("../../../../tests/vecteurs/wycheproof/xchacha20_poly1305_test.json");
 
     /// Valides : `open` rend le clair et `seal`, sous le même nonce (fourni
     /// par une source exacte), rend le même chiffré. Invalides : `open`
@@ -232,13 +215,15 @@ mod xchacha20poly1305 {
 
 #[cfg(feature = "kdf")]
 mod hkdf {
-    use std::sync::OnceLock;
-
+    use super::super::prelude::*;
     use super::{Tally, cases, hex, load};
-    use onyx_crypto::{CryptoError, Domain, hkdf_sha256_for_vectors, hkdf_sha512_for_vectors};
+    use crate::CryptoError;
+    use crate::kdf::{hkdf_sha256_for_vectors, hkdf_sha512_for_vectors};
 
-    const SHA256: &str = include_str!("../../../tests/vecteurs/wycheproof/hkdf_sha256_test.json");
-    const SHA512: &str = include_str!("../../../tests/vecteurs/wycheproof/hkdf_sha512_test.json");
+    const SHA256: &str =
+        include_str!("../../../../tests/vecteurs/wycheproof/hkdf_sha256_test.json");
+    const SHA512: &str =
+        include_str!("../../../../tests/vecteurs/wycheproof/hkdf_sha512_test.json");
 
     type Derive = fn(&[u8], &[u8], &[u8], &mut [u8]) -> Result<(), CryptoError>;
 
@@ -283,8 +268,9 @@ mod hkdf {
         }
     }
 
-    /// HKDF-SHA-512 par le chemin de `hkdf_sha512` (extraction, `info` en
-    /// morceaux, expansion), sortie de longueur quelconque.
+    /// HKDF-SHA-512 brute, par la même extraction et la même expansion que
+    /// `hkdf_sha512` (qui y ajoute l'encadrement des morceaux), sortie de
+    /// longueur quelconque.
     #[test]
     fn sha512_every_vector_judged() {
         let tally = judge(SHA512, "HKDF-SHA-512", hkdf_sha512_for_vectors);
@@ -292,41 +278,5 @@ mod hkdf {
             assert_eq!(tally.accepted + tally.refused, 83);
             assert_eq!(tally.refused, 3);
         }
-    }
-
-    /// Les vecteurs SHA-512 que l'interface publique sait exprimer (sortie
-    /// de 32 octets, `info` non vide devenue l'étiquette du domaine) passent
-    /// aussi par `hkdf_sha512` elle-même.
-    #[test]
-    fn sha512_public_interface_on_expressible_vectors() {
-        static INFOS: OnceLock<Vec<(u64, Vec<u8>)>> = OnceLock::new();
-        let doc = load(SHA512, "HKDF-SHA-512", "hkdf_test_schema_v1.json");
-        let infos = INFOS.get_or_init(|| {
-            cases(&doc)
-                .into_iter()
-                .map(|(_, t)| (t.get("tcId").u64(), hex(t.get("info").str())))
-                .collect()
-        });
-        let mut checked = 0;
-        for ((_, test), (id, info)) in cases(&doc).into_iter().zip(infos) {
-            assert_eq!(test.get("tcId").u64(), *id);
-            if test.get("size").u64() != 32 || info.is_empty() {
-                continue;
-            }
-            let key = onyx_crypto::hkdf_sha512(
-                &Domain::new(info),
-                &hex(test.get("salt").str()),
-                &[&hex(test.get("ikm").str())],
-                &[],
-            )
-            .unwrap();
-            assert_eq!(
-                key.expose().to_vec(),
-                hex(test.get("okm").str()),
-                "vecteur {id}"
-            );
-            checked += 1;
-        }
-        assert!(checked > 0 || cfg!(miri));
     }
 }

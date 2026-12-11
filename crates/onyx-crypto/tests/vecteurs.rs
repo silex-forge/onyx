@@ -1,6 +1,7 @@
 //! Vecteurs officiels des primitives (format §4, compensation 1).
-//! Sources : RFC 8439 §2.8.2, draft-irtf-cfrg-xchacha-03 §A.3.1,
-//! RFC 5869 annexe A, RFC 9106 §5.3. Aucune clé réelle : des vecteurs publics.
+//! Sources : draft-irtf-cfrg-xchacha-03 §A.3.1, FIPS 180-4 ; les vecteurs
+//! qui exigent une primitive nue (RFC 8439, 5869, 9106, 8032, Wycheproof)
+//! sont rejoués dans la crate (`src/vecteurs/`). Aucune clé réelle : des vecteurs publics.
 
 // Tests : les paniques sont les échecs, l'arithmétique et l'indexation
 // portent sur des données construites ici.
@@ -22,6 +23,7 @@
 #[allow(dead_code)]
 mod commun;
 
+#[cfg(any(feature = "aead", feature = "hash"))]
 use commun::hex;
 
 /// XChaCha20-Poly1305 (et ChaCha20-Poly1305 de la RFC 8439).
@@ -42,17 +44,6 @@ mod aead_vectors {
     const PLAIN: &str = "4c616469657320616e642047656e746c656d656e206f662074686520636c617373206f66202739393a204966204920636f756c64206f6666657220796f75206f6e6c79206f6e652074697020666f7220746865206675747572652c2073756e73637265656e20776f756c642062652069742e";
     const AAD: &str = "50515253c0c1c2c3c4c5c6c7";
     const KEY: &str = "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f";
-
-    #[test]
-    fn rfc8439_chacha20poly1305() {
-        let nonce: [u8; 12] = hex("070000004041424344454647").try_into().unwrap();
-        let sealed = aead::chacha20poly1305_for_vectors(&key(KEY), &nonce, &hex(AAD), &hex(PLAIN));
-        let expected = hex(
-            "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116\
-         1ae10b594f09e26a7e902ecbd0600691",
-        );
-        assert_eq!(sealed, expected);
-    }
 
     const XNONCE: &str = "404142434445464748494a4b4c4d4e4f5051525354555657";
     const XSEALED: &str = "bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c21396cbb\
@@ -129,59 +120,99 @@ mod aead_vectors {
     }
 }
 
-/// HKDF : SHA-256 par la même crate, SHA-512 par l'enveloppe d'Onyx.
+/// HKDF-SHA-512 d'Onyx : encadrement des morceaux, injectivité, bornes.
 #[cfg(feature = "kdf")]
 mod kdf_vectors {
-    use super::hex;
-    use onyx_crypto::{CryptoError, Domain, hkdf_sha256_for_vectors, hkdf_sha512};
+    use onyx_crypto::{CryptoError, Domain, hkdf_sha512};
 
-    struct HkdfCase {
-        ikm: &'static str,
-        salt: &'static str,
-        info: &'static str,
-        okm: &'static str,
+    const SALT: &[u8] = b"uuid-du-coffre-de-test";
+    const IKM: &[u8] = b"cle maitresse de test, 32 octets";
+
+    /// Référence écrite autrement (crate `hkdf` nue) : IKM =
+    /// `Σ LE64(|mᵢ|) ‖ mᵢ`, `info` = `LE64(|étiquette|) ‖ étiquette ‖
+    /// Σ LE64(|cᵢ|) ‖ cᵢ` (conception N8).
+    fn reference(label: &[u8], salt: &[u8], ikm: &[&[u8]], context: &[&[u8]]) -> [u8; 32] {
+        let frame = |parts: &[&[u8]]| -> Vec<u8> {
+            let mut out = Vec::new();
+            for p in parts {
+                out.extend_from_slice(&(p.len() as u64).to_le_bytes());
+                out.extend_from_slice(p);
+            }
+            out
+        };
+        let mut info = vec![label];
+        info.extend_from_slice(context);
+        let mut out = [0u8; 32];
+        hkdf::Hkdf::<sha2::Sha512>::new(Some(salt), &frame(ikm))
+            .expand(&frame(&info), &mut out)
+            .unwrap();
+        out
     }
 
-    const RFC5869: [HkdfCase; 3] = [
-        HkdfCase {
-            ikm: "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
-            salt: "000102030405060708090a0b0c",
-            info: "f0f1f2f3f4f5f6f7f8f9",
-            okm: "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865",
-        },
-        HkdfCase {
-            ikm: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f",
-            salt: "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
-            info: "b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
-            okm: "b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87",
-        },
-        HkdfCase {
-            ikm: "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
-            salt: "",
-            info: "",
-            okm: "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8",
-        },
-    ];
-
     #[test]
-    fn rfc5869_through_the_same_crate() {
-        for (n, case) in RFC5869.iter().enumerate() {
-            let okm = hex(case.okm);
-            let mut out = vec![0u8; okm.len()];
-            hkdf_sha256_for_vectors(&hex(case.salt), &hex(case.ikm), &hex(case.info), &mut out)
-                .unwrap();
-            assert_eq!(out, okm, "cas A.{}", n + 1);
+    fn hkdf_sha512_is_framed_hkdf() {
+        const EMPTY: [&[u8]; 7] = [b""; 7];
+        type Case = (
+            &'static [u8],
+            &'static [&'static [u8]],
+            &'static [&'static [u8]],
+        );
+        let cases: [Case; 4] = [
+            (b"d", &[b"k"], &[]),
+            (b"onyx.test.v1", &[IKM, b"r"], &[b"x", b"", b"yz"]),
+            (b"l", &[], &[]),
+            (b"l", &EMPTY, &EMPTY),
+        ];
+        for (label, ikm, context) in cases {
+            let d = Domain::try_new(label).unwrap();
+            let k = hkdf_sha512(&d, SALT, ikm, context).unwrap();
+            assert_eq!(*k.expose(), reference(label, SALT, ikm, context));
         }
     }
 
+    /// Relecture I-2, preuves p2a à p2d retournées : plus aucune collision.
     #[test]
-    fn hkdf_sha512_parts_equal_concatenation() {
-        let d = Domain::new(b"in");
-        let a = hkdf_sha512(&d, b"sel", &[b"ab", b"cd"], &[b"f", b"o"]).unwrap();
-        let b = hkdf_sha512(&Domain::new(b"info"), b"sel", &[b"abcd"], &[]).unwrap();
-        assert_eq!(a.expose(), b.expose());
-        let c = hkdf_sha512(&Domain::new(b"infp"), b"sel", &[b"abcd"], &[]).unwrap();
-        assert_ne!(a.expose(), c.expose());
+    fn regression_i2_two_domains_two_keys() {
+        const A: Domain = Domain::new(b"silex.compte.cle");
+        const B: Domain = Domain::new(b"silex.compte.cle.v1");
+        let ka = hkdf_sha512(&A, SALT, &[IKM], &[b".v1"]).unwrap();
+        let kb = hkdf_sha512(&B, SALT, &[IKM], &[]).unwrap();
+        assert_ne!(ka.expose(), kb.expose());
+    }
+
+    #[test]
+    fn regression_i2_context_chosen_by_a_third_party() {
+        const FICHIER: Domain = Domain::new(b"ardoise.fichier");
+        const NOMS: Domain = Domain::new(b"ardoise.fichier-nom.v1");
+        let k1 = hkdf_sha512(&FICHIER, SALT, &[IKM], &[b"-nom.v1"]).unwrap();
+        let k2 = hkdf_sha512(&NOMS, SALT, &[IKM], &[]).unwrap();
+        assert_ne!(k1.expose(), k2.expose());
+    }
+
+    #[test]
+    fn regression_i2_context_and_ikm_parts_unambiguous() {
+        const D: Domain = Domain::new(b"onyx.preuve.v1");
+        let k1 = hkdf_sha512(&D, SALT, &[IKM], &[b"alice", b"admin"]).unwrap();
+        let k2 = hkdf_sha512(&D, SALT, &[IKM], &[b"alicea", b"dmin"]).unwrap();
+        let k3 = hkdf_sha512(&D, SALT, &[IKM], &[b"aliceadmin"]).unwrap();
+        assert_ne!(k1.expose(), k2.expose());
+        assert_ne!(k1.expose(), k3.expose());
+        let i1 = hkdf_sha512(&D, SALT, &[b"cle-a", b"cle-b"], &[]).unwrap();
+        let i2 = hkdf_sha512(&D, SALT, &[b"cle-ac", b"le-b"], &[]).unwrap();
+        let i3 = hkdf_sha512(&D, SALT, &[b"cle-acle-b"], &[]).unwrap();
+        assert_ne!(i1.expose(), i2.expose());
+        assert_ne!(i1.expose(), i3.expose());
+    }
+
+    #[test]
+    fn hkdf_sha512_ikm_parts_bounded() {
+        let d = Domain::new(b"d");
+        let parts: [&[u8]; 8] = [b"x"; 8];
+        assert!(hkdf_sha512(&d, b"", &parts[..7], &[]).is_ok());
+        assert_eq!(
+            hkdf_sha512(&d, b"", &parts, &[]).err(),
+            Some(CryptoError::Length)
+        );
     }
 
     #[test]
@@ -199,28 +230,7 @@ mod kdf_vectors {
 /// Argon2id et les bornes de ses paramètres.
 #[cfg(feature = "password")]
 mod password_vectors {
-    use super::hex;
-    use onyx_crypto::{CryptoError, KdfParams, argon};
-
-    #[test]
-    fn rfc9106_argon2id() {
-        let mut out = [0u8; 32];
-        argon::argon2id_for_vectors(
-            32,
-            3,
-            4,
-            &[0x01; 32],
-            &[0x02; 16],
-            &[0x03; 8],
-            &[0x04; 12],
-            &mut out,
-        )
-        .unwrap();
-        assert_eq!(
-            out.to_vec(),
-            hex("0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659")
-        );
-    }
+    use onyx_crypto::{CryptoError, KdfParams};
 
     #[test]
     fn kdf_params_bounds() {

@@ -55,31 +55,32 @@ fn rfc_key(n: usize) -> SigningKey {
     SigningKey::from_seed(&Key32::from_bytes(unhex(RFC8032[n].0)))
 }
 
+/// Les vecteurs de la RFC 8032 (signature nue, sans domaine) sont rejoués
+/// dans la crate elle-même (`src/vecteurs/`) : la signature nue n'est pas
+/// offerte aux clients (relecture I-4). Ici, la clé publique de chaque
+/// vecteur se retrouve depuis sa graine.
 #[test]
-fn rfc8032_sign_and_verify_raw() {
-    for (n, (_, public, msg, sig)) in RFC8032.iter().enumerate() {
-        let key = rfc_key(n);
+fn rfc8032_public_keys_from_seeds() {
+    for (n, (_, public, _, _)) in RFC8032.iter().enumerate() {
         assert_eq!(
-            key.public_key().ed25519(),
+            rfc_key(n).public_key().ed25519(),
             unhex::<32>(public),
             "TEST {}",
             n + 1
-        );
-        let expected = Signature::from_ed25519(unhex(sig));
-        assert_eq!(sign::ed25519_sign_for_vectors(&key, msg), expected);
-        let public = PublicKey::from_ed25519(&unhex(public)).unwrap();
-        assert_eq!(
-            sign::ed25519_verify_for_vectors(&public, msg, &expected),
-            Ok(())
         );
     }
 }
 
 #[test]
 fn any_flipped_bit_is_refused() {
-    let (_, public, msg, sig) = RFC8032[2];
-    let public = PublicKey::from_ed25519(&unhex(public)).unwrap();
-    let good: [u8; 64] = unhex(sig);
+    let key = rfc_key(2);
+    let public = key.public_key();
+    let msg = b"\xaf\x82";
+    let good: [u8; 64] = *key.sign(&D, msg).ed25519();
+    assert_eq!(
+        sign::verify(&public, &D, msg, &Signature::from_ed25519(good)),
+        Ok(())
+    );
     // Sous Miri, un bit sur 61 (neuf bits, répartis sur `R` et `S`) :
     // chaque vérification y est longue.
     let step = if cfg!(miri) { 61 } else { 1 };
@@ -87,13 +88,13 @@ fn any_flipped_bit_is_refused() {
         let mut bad = good;
         bad[bit / 8] ^= 1 << (bit % 8);
         assert_eq!(
-            sign::ed25519_verify_for_vectors(&public, msg, &Signature::from_ed25519(bad)),
+            sign::verify(&public, &D, msg, &Signature::from_ed25519(bad)),
             Err(CryptoError::Signature),
             "bit {bit}"
         );
     }
     assert_eq!(
-        sign::ed25519_verify_for_vectors(&public, b"\xaf\x83", &Signature::from_ed25519(good)),
+        sign::verify(&public, &D, b"\xaf\x83", &Signature::from_ed25519(good)),
         Err(CryptoError::Signature)
     );
 }
@@ -101,9 +102,10 @@ fn any_flipped_bit_is_refused() {
 /// `S + ℓ` : même équation, encodage non canonique (malléabilité).
 #[test]
 fn non_canonical_s_is_refused() {
-    let (_, public, msg, sig) = RFC8032[0];
-    let public = PublicKey::from_ed25519(&unhex(public)).unwrap();
-    let mut bad: [u8; 64] = unhex(sig);
+    let key = rfc_key(0);
+    let public = key.public_key();
+    let msg = b"message de test";
+    let mut bad: [u8; 64] = *key.sign(&D, msg).ed25519();
     let ell: [u8; 32] = unhex("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010");
     let mut carry = 0u16;
     for i in 0..32 {
@@ -112,7 +114,7 @@ fn non_canonical_s_is_refused() {
         carry = sum >> 8;
     }
     assert_eq!(
-        sign::ed25519_verify_for_vectors(&public, msg, &Signature::from_ed25519(bad)),
+        sign::verify(&public, &D, msg, &Signature::from_ed25519(bad)),
         Err(CryptoError::Signature)
     );
 }
@@ -226,16 +228,6 @@ fn domain_separated_sign_and_verify() {
         sign::verify(&rfc_key(2).public_key(), &D, b"message de test", &sig),
         Err(CryptoError::Signature)
     );
-    // Une signature brute ne vaut pas sous un domaine, et inversement.
-    let raw = sign::ed25519_sign_for_vectors(&key, b"message de test");
-    assert_eq!(
-        sign::verify(&public, &D, b"message de test", &raw),
-        Err(CryptoError::Signature)
-    );
-    assert_eq!(
-        sign::ed25519_verify_for_vectors(&public, b"message de test", &sig),
-        Err(CryptoError::Signature)
-    );
 }
 
 /// La frontière entre étiquette et message est encodée : (« ab », « c »)
@@ -252,7 +244,7 @@ fn domain_and_message_cannot_be_shifted() {
     );
     assert_eq!(
         sign::signed_message(&AB, b"c"),
-        [&2u64.to_le_bytes()[..], b"ab", b"c"].concat()
+        [sign::SIGN_PREFIX, &2u64.to_le_bytes()[..], b"ab", b"c"].concat()
     );
 }
 

@@ -7,8 +7,11 @@
 //! - **Vérification** : `verify_strict` d'`ed25519-dalek` (refus de `S` non
 //!   canonique, de `R` non canonique ou de petit ordre), équation sans
 //!   cofacteur. Pas de vérification par lot.
-//! - **Domaine** : le message signé est `longueur de l'étiquette (u64,
-//!   petit-boutiste) ‖ étiquette ‖ message` ([`signed_message`]). Une
+//! - **Domaine** : le message signé est `"onyx.sign.v1\0" ‖ longueur de
+//!   l'étiquette (u64, petit-boutiste) ‖ étiquette ‖ message`
+//!   ([`signed_message`]) ; le préfixe fixe propre à Onyx sépare ces
+//!   signatures de tout autre protocole qui encadrerait une chaîne de la
+//!   même façon avec la même clé (relecture S-1). Une
 //!   signature d'un usage ne vaut jamais pour un autre.
 //! - **Hybride** : une signature n'est valide que si toutes ses moitiés le
 //!   sont. La moitié post-quantique a sa place, mais aucune variante : aucune
@@ -176,16 +179,22 @@ impl fmt::Debug for SigningKey {
     }
 }
 
-/// Message réellement signé : `longueur de l'étiquette (u64,
+/// Préfixe fixe de tout message signé par Onyx.
+pub const SIGN_PREFIX: &[u8] = b"onyx.sign.v1\0";
+
+/// Message réellement signé : `SIGN_PREFIX ‖ longueur de l'étiquette (u64,
 /// petit-boutiste) ‖ étiquette ‖ message`.
 #[must_use]
 pub fn signed_message(domain: &Domain, message: &[u8]) -> Vec<u8> {
     let label = domain.label();
     let mut out = Vec::with_capacity(
-        8usize
+        SIGN_PREFIX
+            .len()
+            .saturating_add(8)
             .saturating_add(label.len())
             .saturating_add(message.len()),
     );
+    out.extend_from_slice(SIGN_PREFIX);
     out.extend_from_slice(&u64::try_from(label.len()).unwrap_or(u64::MAX).to_le_bytes());
     out.extend_from_slice(label);
     out.extend_from_slice(message);
@@ -229,9 +238,9 @@ pub fn verify(
 
 /// Signature Ed25519 nue, sans domaine, pour rejouer les vecteurs de la
 /// RFC 8032 seulement.
-#[doc(hidden)]
+#[cfg(test)]
 #[must_use]
-pub fn ed25519_sign_for_vectors(key: &SigningKey, message: &[u8]) -> Signature {
+pub(crate) fn ed25519_sign_for_vectors(key: &SigningKey, message: &[u8]) -> Signature {
     key.sign_raw(message)
 }
 
@@ -240,8 +249,8 @@ pub fn ed25519_sign_for_vectors(key: &SigningKey, message: &[u8]) -> Signature {
 ///
 /// # Errors
 /// [`CryptoError::Signature`] si la signature est fausse.
-#[doc(hidden)]
-pub fn ed25519_verify_for_vectors(
+#[cfg(test)]
+pub(crate) fn ed25519_verify_for_vectors(
     key: &PublicKey,
     message: &[u8],
     signature: &Signature,

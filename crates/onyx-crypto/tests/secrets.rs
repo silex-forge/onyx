@@ -42,6 +42,7 @@ fn errors_are_described_in_french() {
         (CryptoError::Argon2, "Argon2id a échoué"),
         (CryptoError::Length, "longueur de dérivation impossible"),
         (CryptoError::Random, "aléa indisponible"),
+        (CryptoError::EmptyDomain, "domaine vide"),
     ] {
         assert_eq!(e.to_string(), text);
     }

@@ -6,13 +6,15 @@ système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
 ses projets portent des noms de pierres et vivent sous
 [`silex-forge`](https://github.com/silex-forge).
 
-**État : 0.3.0 — une fonctionnalité par famille, et les vecteurs de
-Wycheproof.** Onyx est sorti, avec son historique, du dépôt du coffre de mots
-de passe [Obsidienne](https://github.com/silex-forge/obsidienne), son premier
-client (0.1.0) ; 0.2.0 a ajouté les signatures et le hachage par blocs dont le
-répertoire d'applications Géode a besoin ; 0.3.0 découpe Onyx en
-fonctionnalités Cargo, aucune par défaut, pour qu'un client ne compile que ce
-qu'il emploie, et rejoue les vecteurs de Wycheproof. Ce n'est pas une
+**État : 0.4.0 — les premières corrections de la relecture adverse :
+HKDF encadrée sans ambiguïté, signatures préfixées, primitives nues
+retirées de l'interface.** Onyx est sorti, avec son historique, du dépôt du
+coffre de mots de passe [Obsidienne](https://github.com/silex-forge/obsidienne),
+son premier client (0.1.0) ; 0.2.0 a ajouté les signatures et le hachage par
+blocs dont le répertoire d'applications Géode a besoin ; 0.3.0 l'a découpé en
+fonctionnalités Cargo, aucune par défaut, et a rejoué les vecteurs de
+Wycheproof ; 0.4.0 change les octets de toute dérivation et de toute
+signature (rupture voulue, avant qu'un client ne les fige). Ce n'est pas une
 bibliothèque prête pour la production.
 
 ## À lire avant tout : l'état d'audit
@@ -46,8 +48,16 @@ Ce qui compense, sans remplacer un audit :
 - **Un nonce ne sert qu'une fois** : `aead::Nonce` ne naît que de 24 octets
   d'aléa, ne se copie ni ne se clone, et `seal` le consomme ; le
   réutiliser ne compile pas.
-- **La séparation de domaine est obligatoire** : toute dérivation HKDF nomme
-  un `Domain`, étiquette non vide placée en tête de `info`.
+- **La séparation de domaine est obligatoire et sans ambiguïté** : toute
+  dérivation HKDF nomme un `Domain`, et chaque morceau (étiquette, contexte,
+  matière d'entrée) est précédé de sa longueur ; deux domaines, deux
+  contextes ou deux découpages différents ne donnent jamais la même entrée
+  HKDF, même quand un tiers choisit une partie du contexte (depuis 0.4.0).
+- **Aucune primitive nue n'est offerte** : ChaCha20-Poly1305 à nonce choisi,
+  signature Ed25519 sans domaine et Argon2id sous les planchers n'existent
+  que dans la construction de test d'Onyx, pour rejouer les vecteurs
+  publics ; un test de compilation prouve qu'un client ne peut pas les
+  nommer (depuis 0.4.0).
 - **Les clés s'effacent et ne s'impriment pas** : `Key32` et `SecretBytes`
   sont effacées à la libération, ne sont ni `Clone` ni `Copy`, et leur
   `Debug` ne montre que leur forme. La pile morte des dérivations est
@@ -77,10 +87,9 @@ Ce qui compense, sans remplacer un audit :
 - **L'audit** : voir plus haut.
 - **La qualité de l'aléa** : Onyx refuse une source qui refuse ; il ne peut
   pas reconnaître une source qui ment.
-- **L'usage hors de son interface** : les fonctions `*_for_vectors`,
-  cachées de la documentation, ne servent qu'aux vecteurs officiels.
+- **Les déplacements de valeurs secrètes** : voir « effacement » plus bas.
 
-## Ce qu'il y a dedans (0.3.0)
+## Ce qu'il y a dedans (0.4.0)
 
 Chaque famille est une fonctionnalité Cargo ; **aucune n'est active par
 défaut**.

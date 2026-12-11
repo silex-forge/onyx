@@ -55,23 +55,46 @@ fn provenance_written_in_each_file() {
         assert!(head.contains("VECTEURS DE TEST"));
         assert!(head.contains("cryptography 50.0.2"));
         assert!(head.contains("OpenSSL 4.1.0"));
-        assert!(head.contains("argon2 20190702-7"));
+    }
+    let head: String = ARGON2ID
+        .lines()
+        .take_while(|l| l.starts_with('#'))
+        .collect();
+    assert!(head.contains("argon2 20190702-7"));
+    let head: String = HKDF.lines().take_while(|l| l.starts_with('#')).collect();
+    assert!(head.contains("encadré"));
+}
+
+/// Morceaux séparés par des virgules, « - » pour aucun.
+#[cfg(feature = "kdf")]
+fn parts(s: &str) -> Vec<Vec<u8>> {
+    if s == "-" {
+        Vec::new()
+    } else {
+        s.split(',').map(hex).collect()
     }
 }
 
 #[test]
 #[cfg(feature = "kdf")]
 fn hkdf_like_openssl() {
-    // Le domaine d'Onyx est l'`info` entière du vecteur ; `Domain` veut une
-    // étiquette statique : les `info` décodées vivent dans un statique (et
-    // non dans une fuite, que Miri refuserait).
-    static INFOS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
+    // `Domain` veut une étiquette statique : les étiquettes décodées vivent
+    // dans un statique (et non dans une fuite, que Miri refuserait).
+    static LABELS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
     let cases = blocks(HKDF);
     assert_eq!(cases.len(), 8);
-    let infos = INFOS.get_or_init(|| cases.iter().map(|b| hex(&b["info"])).collect());
-    for (b, info) in cases.iter().zip(infos) {
-        let okm =
-            hkdf_sha512(&Domain::new(info), &hex(&b["sel"]), &[&hex(&b["ikm"])], &[]).unwrap();
+    let labels = LABELS.get_or_init(|| cases.iter().map(|b| hex(&b["domaine"])).collect());
+    for (b, label) in cases.iter().zip(labels) {
+        let ikm = parts(&b["ikm"]);
+        let ikm: Vec<&[u8]> = ikm.iter().map(Vec::as_slice).collect();
+        let context = parts(&b["contexte"]);
+        let context: Vec<&[u8]> = context.iter().map(Vec::as_slice).collect();
+        let salt = if b["sel"] == "-" {
+            Vec::new()
+        } else {
+            hex(&b["sel"])
+        };
+        let okm = hkdf_sha512(&Domain::try_new(label).unwrap(), &salt, &ikm, &context).unwrap();
         assert_eq!(
             okm.expose().as_slice(),
             hex(&b["okm"]).as_slice(),
@@ -81,8 +104,6 @@ fn hkdf_like_openssl() {
     }
 }
 
-/// Argon2id à 64 et 256 Mio : des heures sous Miri, dont l'interprétation
-/// n'apporterait rien de plus que le vecteur de la RFC 9106.
 #[test]
 #[cfg(feature = "password")]
 #[cfg_attr(miri, ignore)]

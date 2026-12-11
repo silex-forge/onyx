@@ -32,8 +32,10 @@
 //! ```
 
 use alloc::vec::Vec;
+#[cfg(test)]
+use chacha20poly1305::ChaCha20Poly1305;
 use chacha20poly1305::aead::AeadInOut;
-use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Tag, XChaCha20Poly1305, XNonce};
+use chacha20poly1305::{KeyInit, Tag, XChaCha20Poly1305, XNonce};
 use core::fmt;
 
 use crate::{CryptoError, Key32, RandomSource, SecretBytes, scrub_stack};
@@ -122,20 +124,20 @@ pub fn open(
 }
 
 /// ChaCha20-Poly1305 à nonce de 12 octets, pour rejouer le vecteur de la
-/// RFC 8439 §2.8.2 seulement (Onyx n'offre que XChaCha20).
-#[doc(hidden)]
-#[must_use]
-pub fn chacha20poly1305_for_vectors(
+/// RFC 8439 §2.8.2 seulement (Onyx n'offre que XChaCha20) ; construction de
+/// test seulement.
+#[cfg(test)]
+pub(crate) fn chacha20poly1305_for_vectors(
     key: &Key32,
     nonce: &[u8; 12],
     aad: &[u8],
     plain: &[u8],
-) -> Vec<u8> {
+) -> Result<Vec<u8>, CryptoError> {
     let mut out = plain.to_vec();
     let cipher = ChaCha20Poly1305::new(&(*key.expose()).into());
-    match cipher.encrypt_inout_detached(&(*nonce).into(), aad, out.as_mut_slice().into()) {
-        Ok(tag) => out.extend_from_slice(&tag),
-        Err(_) => out.clear(),
-    }
-    out
+    let tag = cipher
+        .encrypt_inout_detached(&(*nonce).into(), aad, out.as_mut_slice().into())
+        .map_err(|_| CryptoError::Length)?;
+    out.extend_from_slice(&tag);
+    Ok(out)
 }

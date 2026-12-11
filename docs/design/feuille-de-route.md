@@ -13,8 +13,9 @@ chaque nouvelle famille arrive sous sa propre fonctionnalité Cargo.
 |---|---|---|
 | 0.2.0 (**fait**) | Géode, Galet, mise à jour du système | Ed25519 en vérification stricte et en signature ; SHA-256 en flux |
 | 0.3.0 (**fait**) | tous | une fonctionnalité Cargo par famille, aucune par défaut ; vecteurs Wycheproof (Ed25519, XChaCha20-Poly1305, HKDF-SHA-256 et SHA-512) |
-| 0.4.0 | Ardoise | chiffrement par étendue sur place, étiquette à part, nonce aléatoire rangé dans le pointeur (**décidé**, §3) |
-| 0.5.0 | comptes (`accountd`), `vaultd` | hachage de mot de passe stockable ; dérivation de longueur choisie ; enveloppe de clé |
+| 0.4.0 (**fait**) | tous | corrections de la relecture `onyx-review-1` : HKDF encadrée (rupture des octets), préfixe des signatures, primitives nues privées, `Domain::try_new` ; la suite des corrections en 0.5.0 et après |
+| après les corrections | Ardoise | chiffrement par étendue sur place, étiquette à part, nonce aléatoire rangé dans le pointeur (**décidé**, §3) |
+| ensuite | comptes (`accountd`), `vaultd` | hachage de mot de passe stockable ; dérivation de longueur choisie ; enveloppe de clé |
 | à proposer | Ardoise | chiffrement des noms de fichiers (§3.2, construction à choisir) |
 | plus tard | TLS (Géode, étape 7) | X25519, AES-GCM, ChaCha20-Poly1305 à 12 octets, HKDF-SHA-256 et SHA-384, vérification P-256 |
 | plus tard | SSH (agent d'Obsidienne, client) | signature `ssh-ed25519`, format de clé OpenSSH |
@@ -66,7 +67,11 @@ par arbre.
    `onyx_crypto::sign::verify(&cle, &GEODE_SIGNATURE, message, &Signature::from_ed25519(sig))`,
    avec `const GEODE_SIGNATURE: Domain = Domain::new(b"geode.signature.v1");`
    et le message de rôle que Géode construit déjà ; la moitié
-   post-quantique reste chez Géode tant qu'Onyx n'en a pas.
+   post-quantique reste chez Géode tant qu'Onyx n'en a pas. Les domaines
+   dynamiques de Géode (`publisher/<nom>`) ne deviennent pas des `Domain` :
+   le domaine reste statique, le rôle et le nom vont dans le message que
+   Géode encadre (relecture S-5) ; pas de `Box::leak`, pas de signature nue
+   (elle n'est plus offerte).
 4. Fabrique de test : `SigningKey::from_seed(&Key32::from_bytes(graine))`
    puis `sign(&GEODE_SIGNATURE, &msg)` ; `SigningKey::random` demanderait en
    plus `random`, inutile à Géode.
@@ -127,7 +132,7 @@ par pointeur (40 avec l'étiquette) ; un tirage d'aléa par étendue écrite,
 donc une écriture refusée quand la source d'aléa refuse (jamais un nonce
 faible).
 
-Interface prévue (0.4.0) : `aead::seal_detached(key, Nonce, aad, buf) ->
+Interface prévue (après les corrections de la relecture) : `aead::seal_detached(key, Nonce, aad, buf) ->
 Tag` et `aead::open_detached(key, &[u8; 24], aad, buf, &Tag)`, sur place,
 sans allocation, avec le même `Nonce` qu'aujourd'hui (tiré de l'aléa, ni
 `Clone` ni `Copy`, consommé), donc la même impossibilité de réutilisation ;
@@ -218,5 +223,6 @@ ECDSA P-256 à discuter.
   fonctionnalité n'est jamais activée hors des tests.
 - **L'aléa du système** est un adaptateur `rt::random` côté Silex, pas
   dans Onyx.
-- **Retrait des `*_for_vectors`** quand TLS apportera de vrais usages de
-  ChaCha20-Poly1305 à 12 octets et de HKDF-SHA-256.
+- **Primitives nues** : privées et de test seulement depuis 0.4.0 ; TLS
+  apportera de vraies enveloppes de ChaCha20-Poly1305 à 12 octets et de
+  HKDF-SHA-256.

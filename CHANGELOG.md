@@ -1,5 +1,43 @@
 # Journal des versions d'Onyx
 
+## 0.4.0 — 2026-12-11 · « Le cadre »
+
+**Rupture des octets dérivés** : toute clé dérivée par `hkdf_sha512`
+change, et toute signature d'Onyx aussi. Aucun client n'a figé ces octets
+hors d'Obsidienne, qui change de format avec cette version. Premières
+corrections de la relecture adverse `onyx-review-1` (sur 0.2.0).
+
+- **I-2** : HKDF encadrée morceau par morceau (conception N8) : IKM =
+  `Σ LE64(|mᵢ|) ‖ mᵢ`, `info` = `LE64(|étiquette|) ‖ étiquette ‖
+  Σ LE64(|cᵢ|) ‖ cᵢ`. L'invariant I4 redevient vrai : deux domaines, deux
+  contextes ou deux découpages différents ne donnent plus la même clé
+  (`Domain("silex.compte.cle")` + `".v1"` et `Domain("silex.compte.cle.v1")`
+  collisionnaient). Sept morceaux d'IKM au plus (`MAX_IKM_PARTS`). Les
+  preuves p2a à p2d du relecteur sont devenues des tests de non-régression
+  (`regression_i2_*`) ; référence encadrée écrite autrement dans les tests et
+  dans la cible de fuzzing `hkdf_parts` ; `tests/vecteurs/hkdf.txt`
+  réengendré hors du dépôt par OpenSSL, l'encadrement écrit en Python
+  indépendamment du code Rust, provenance en tête du fichier.
+- **S-1** : préfixe fixe `"onyx.sign.v1\0"` devant tout message signé
+  (`sign::SIGN_PREFIX`), pour qu'aucun autre protocole à chaîne préfixée de
+  sa longueur ne puisse partager une signature avec Onyx sous la même clé.
+- **I-4** : les primitives nues (`chacha20poly1305_for_vectors`,
+  `ed25519_sign_for_vectors`, `ed25519_verify_for_vectors`,
+  `argon2id_for_vectors`, `hkdf_sha256_for_vectors`,
+  `hkdf_sha512_for_vectors`) sont privées et n'existent qu'en construction de
+  test (`#[cfg(test)]`) ; leurs vecteurs (RFC 8439, 5869, 9106, 8032 et
+  Wycheproof) sont rejoués dans la crate (`src/vecteurs/`) ; six tests
+  `compile_fail` prouvent qu'un client ne peut ni choisir un nonce, ni
+  signer ou vérifier hors domaine, ni descendre sous les planchers
+  d'Argon2id. Les tests de stricteté Ed25519 passent par l'interface sous
+  domaine.
+- **M-2** : ces primitives rendent une erreur au lieu d'une sortie mise à
+  zéro ou vide.
+- **M-1** : `Domain::try_new`, sans panique, et `CryptoError::EmptyDomain` ;
+  `Domain::new` reste pour les constantes (refus à la compilation).
+- **S-5** : une étiquette de domaine est fixe ; ce qui varie va dans le
+  contexte encadré ou dans le message (marche à suivre de Géode).
+
 ## 0.3.0 — 2026-12-11 · « La taille »
 
 - Une fonctionnalité Cargo par famille, **aucune par défaut** (décision du

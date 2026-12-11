@@ -4,6 +4,8 @@
 //! `serde_json` : une poignée de lignes contre six crates de plus dans
 //! l'arbre des tests.
 
+use super::prelude::*;
+
 /// Valeur JSON. Les nombres restent en texte : seuls des entiers servent.
 #[derive(Debug)]
 pub enum Value {
@@ -187,7 +189,7 @@ impl Parser<'_> {
     }
 
     fn hex4(&mut self) -> u32 {
-        let digits = std::str::from_utf8(&self.s[self.i..self.i + 4]).unwrap();
+        let digits = core::str::from_utf8(&self.s[self.i..self.i + 4]).unwrap();
         self.i += 4;
         u32::from_str_radix(digits, 16).expect("échappement \\u mal formé")
     }

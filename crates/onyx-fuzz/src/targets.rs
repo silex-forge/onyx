@@ -21,7 +21,7 @@ use hkdf::Hkdf;
 use onyx_crypto::sign::{self, PublicKey, Signature, SigningKey};
 use onyx_crypto::{
     CryptoError, Domain, KdfParams, Key32, RandomError, RandomSource, aead, digest, hkdf_sha512,
-    kdf::MAX_CONTEXT_PARTS,
+    kdf::{MAX_CONTEXT_PARTS, MAX_IKM_PARTS},
 };
 use sha2::Sha512;
 
@@ -157,16 +157,29 @@ fn hkdf_parts(rng: &mut Rng) -> Result<Verdict, String> {
     let ikm_refs: Vec<&[u8]> = ikm_parts.iter().map(Vec::as_slice).collect();
     let ctx_refs: Vec<&[u8]> = context.iter().map(Vec::as_slice).collect();
     let ours = hkdf_sha512(&Domain::new(label), &salt, &ikm_refs, &ctx_refs);
-    if count > MAX_CONTEXT_PARTS {
+    if count > MAX_CONTEXT_PARTS || ikm_refs.len() > MAX_IKM_PARTS {
         return match ours {
             Err(CryptoError::Length) => Ok(Verdict::Refused("Length".into())),
-            other => Err(format!("{count} morceaux de contexte : {:?}", other.err())),
+            other => Err(format!(
+                "{count} morceaux de contexte, {} d'IKM : {:?}",
+                ikm_refs.len(),
+                other.err()
+            )),
         };
     }
-    let mut info = label.to_vec();
-    info.extend(context.concat());
+    // Référence écrite autrement : chaque morceau précédé de sa longueur.
+    let frame = |parts: &mut dyn Iterator<Item = &[u8]>| -> Vec<u8> {
+        let mut out = Vec::new();
+        for p in parts {
+            out.extend_from_slice(&u64::try_from(p.len()).unwrap_or(u64::MAX).to_le_bytes());
+            out.extend_from_slice(p);
+        }
+        out
+    };
+    let framed_ikm = frame(&mut ikm_refs.iter().copied());
+    let info = frame(&mut core::iter::once(label).chain(ctx_refs.iter().copied()));
     let mut expected = [0u8; 32];
-    Hkdf::<Sha512>::new(Some(&salt), &ikm)
+    Hkdf::<Sha512>::new(Some(&salt), &framed_ikm)
         .expand(&info, &mut expected)
         .map_err(|e| format!("référence : {e:?}"))?;
     match ours {

@@ -60,14 +60,28 @@ mod domain {
     const TEST: Domain = Domain::new(b"onyx.test.v1");
 
     #[test]
-    fn domain_is_prepended_to_the_context() {
-        let a = hkdf_sha512(&TEST, b"sel", &[b"ab", b"cd"], &[b"x", b"y"]).unwrap();
+    fn domain_and_context_are_framed_apart() {
+        let a = hkdf_sha512(&TEST, b"sel", &[b"abcd"], &[b"xy"]).unwrap();
+        let again = hkdf_sha512(&TEST, b"sel", &[b"abcd"], &[b"xy"]).unwrap();
+        assert_eq!(a.expose(), again.expose());
+        // Le contexte collé à l'étiquette ne donne plus la même clé (I-2).
         let b = hkdf_sha512(&Domain::new(b"onyx.test.v1xy"), b"sel", &[b"abcd"], &[]).unwrap();
-        assert_eq!(a.expose(), b.expose());
+        assert_ne!(a.expose(), b.expose());
         let c = hkdf_sha512(&Domain::new(b"onyx.autre.v1"), b"sel", &[b"abcd"], &[b"xy"]).unwrap();
         assert_ne!(a.expose(), c.expose());
         assert_eq!(TEST.label(), b"onyx.test.v1");
     }
+}
+
+/// Relecture M-1 : hors constante, `try_new` refuse sans paniquer.
+#[test]
+fn empty_domain_refused_without_panic() {
+    let label: &'static [u8] = b"";
+    assert_eq!(
+        Domain::try_new(core::hint::black_box(label)),
+        Err(onyx_crypto::CryptoError::EmptyDomain)
+    );
+    assert_eq!(Domain::try_new(b"a").unwrap().label(), b"a");
 }
 
 #[test]

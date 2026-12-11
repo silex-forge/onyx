@@ -64,7 +64,7 @@ client active dans le même arbre (Cargo unifie les fonctionnalités).
 | `aead::seal(key, nonce, aad, plain)` | consomme le nonce ; rend `chiffré ‖ étiquette` |
 | `aead::open(key, nonce, aad, sealed)` | vérifie l'étiquette avant de rendre le clair, en `SecretBytes` |
 | `Domain` | étiquette de séparation de domaine, non vide, `'static` |
-| `hkdf_sha512(domain, salt, ikm, context)` | 32 octets ; `info` = étiquette ‖ contexte ; morceaux équivalents à leur concaténation ; sept morceaux de contexte au plus |
+| `hkdf_sha512(domain, salt, ikm, context)` | 32 octets ; IKM = `Σ LE64(\|mᵢ\|) ‖ mᵢ`, `info` = `LE64(\|étiquette\|) ‖ étiquette ‖ Σ LE64(\|cᵢ\|) ‖ cᵢ` (N8) ; sept morceaux d'IKM et sept de contexte au plus |
 | `KdfParams` | paramètres d'Argon2id, toujours dans les bornes (64 Mio à 1 Gio, 3 à 64 passes, 1 à 16 voies) |
 | `argon::argon2id(params, phrase, sel)` | 32 octets |
 | `digest::sha256`, `digest::Sha256Stream` | empreinte d'un tenant, ou en flux (`update` puis `finalize`), indépendante du découpage |
@@ -76,12 +76,17 @@ client active dans le même arbre (Cargo unifie les fonctionnalités).
 | `scrub_stack` | réécrit 16 Kio de pile morte, après chaque dérivation |
 | `CryptoError` | refus sans donnée : la nature, jamais le détail |
 
-Six fonctions cachées de la documentation (`*_for_vectors`) rejouent les
-vecteurs publics de primitives qu'Onyx n'offre pas encore autrement
-(ChaCha20-Poly1305 à nonce de 12 octets, HKDF-SHA-256, HKDF-SHA-512 de
-longueur et d'`info` libres par le chemin même de `hkdf_sha512`, Argon2id
-complet, Ed25519 sans domaine en signature et en vérification). Les deux
-HKDF rendent `CryptoError::Length` au-delà de 255 blocs.
+Six primitives nues (`*_for_vectors`) rejouent les vecteurs publics
+(ChaCha20-Poly1305 à nonce de 12 octets, HKDF-SHA-256, HKDF-SHA-512 brute,
+Argon2id complet, Ed25519 sans domaine en signature et en vérification).
+Depuis 0.4.0 (relecture I-4), elles sont **privées et n'existent qu'en
+construction de test** (`#[cfg(test)]`, module `src/vecteurs/`) : un client
+ne peut ni choisir un nonce, ni signer hors domaine, ni descendre sous les
+planchers d'Argon2id, ce que six tests `compile_fail` de `lib.rs` prouvent.
+Toutes rendent une erreur plutôt qu'une sortie mise à zéro (M-2).
+`Domain::try_new` construit un domaine hors d'une constante sans paniquer
+(M-1) ; une étiquette est fixe, et ce qui varie va dans le contexte, encadré
+(S-5).
 Elles disparaîtront quand de vrais usages, TLS en tête, les remplaceront.
 
 ## 4. Invariants garantis par construction
@@ -91,7 +96,7 @@ Elles disparaîtront quand de vrais usages, TLS en tête, les remplaceront.
 | I1 | Un nonce aléatoire ne sert qu'une fois | `Nonce` sans `Clone` ni `Copy`, consommé par `seal` | test de documentation `compile_fail` (E0382) dans `aead` |
 | I2 | Un nonce ne naît que de l'aléa | seul constructeur : `Nonce::random` | interface ; aucun constructeur depuis des octets |
 | I3 | Toute dérivation a un domaine | `hkdf_sha512` exige un `Domain`, non vide | `empty_domain_is_refused` ; dans une constante, une étiquette vide ne compile pas |
-| I4 | Deux domaines distincts donnent deux clés distinctes, à contexte égal | l'étiquette est en tête de `info` | `domain_is_prepended_to_the_context`, cible `hkdf_parts` |
+| I4 | Deux appels qui diffèrent par le domaine, un morceau de contexte ou d'IKM, ou le découpage, donnent deux entrées HKDF différentes | chaque morceau précédé de sa longueur (N8) | `regression_i2_*`, `hkdf_sha512_is_framed_hkdf`, `domain_and_context_are_framed_apart`, `croisement`, cible `hkdf_parts` (référence encadrée écrite autrement) |
 | I5 | Sans entropie, pas de valeur | chaque tirage propage le refus de la source | `nonce_refused_without_entropy` |
 | I6 | Une clé ne se copie pas et ne s'imprime pas | ni `Clone`, ni `Copy`, `Debug` réduit à la forme | `compile_fail` (E0599) dans `secret`, `debug_shows_only_the_shape` |
 | I7 | Une clé libérée est effacée | `Drop` par `zeroize` | `secret_efface_a_la_liberation` (allocateur qui lit les blocs libérés) |
@@ -101,7 +106,7 @@ Elles disparaîtront quand de vrais usages, TLS en tête, les remplaceront.
 | I11 | Comparaison de secrets à temps constant | `subtle` | `ct_eq_is_equality`, cible `ct_eq` |
 | I12 | Une clé publique acceptée est canonique et d'ordre premier | `decompress_rfc8032`, refus du petit ordre et de la torsion | `small_order_keys_are_refused`, `mixed_order_keys_are_refused`, `non_canonical_key_encodings_are_refused`, cible `ed25519_key` (prédicat écrit autrement) |
 | I13 | Une signature est non malléable | `verify_strict` : `S < ℓ`, `R` canonique et d'ordre non petit | `non_canonical_s_is_refused`, `any_flipped_bit_is_refused` |
-| I14 | Une signature ne vaut que pour son domaine et son message | message encadré : longueur de l'étiquette ‖ étiquette ‖ message | `domain_separated_sign_and_verify`, `domain_and_message_cannot_be_shifted`, cible `ed25519_verify` |
+| I14 | Une signature ne vaut que pour son domaine et son message | message encadré : `"onyx.sign.v1\0"` ‖ longueur de l'étiquette ‖ étiquette ‖ message ; aucune signature nue offerte | `domain_separated_sign_and_verify`, `domain_and_message_cannot_be_shifted`, cible `ed25519_verify` |
 | I15 | Toutes les moitiés d'une signature sont exigées | moitié post-quantique de type vide : toujours absente, et tout futur algorithme devra être traité partout | `match` exhaustif dans `verify_raw` ; `signing_is_deterministic_and_keys_round_trip` |
 | I16 | La clé secrète de signature est effacée | `zeroize` d'`ed25519-dalek`, `scrub_stack` après chaque usage | `cle_de_signature_effacee_a_la_liberation` |
 
@@ -247,7 +252,7 @@ chaîne.
 |---|---|---|
 | `tests/vecteurs.rs` | ChaCha20-Poly1305, XChaCha20-Poly1305, HKDF-SHA-256, Argon2id, SHA-256 d'un tenant et en flux (dont le million de « a ») | publications : RFC 8439 §2.8.2, draft-irtf-cfrg-xchacha-03 §A.3.1, RFC 5869 annexe A, RFC 9106 §5.3, FIPS 180-4 (exemples du NIST) |
 | `tests/signature.rs` | Ed25519 : TEST 1 à 3 ; cas limites (huit points de petit ordre, clé à torsion, encodages `y + p`, point hors courbe, `S + ℓ`, chaque bit retourné) | RFC 8032 §7.1 ; cas limites construits dans le test à partir des constantes publiques de `curve25519-dalek` (`EIGHT_TORSION`) et de `p` et `ℓ`, d'après Chalkias, Garillot et Nikolaenko, *Taming the many EdDSAs* (2020) |
-| `tests/vecteurs/hkdf.txt` | 8 cas HKDF-SHA-512, L = 32 | engendré une fois hors du dépôt par OpenSSL, au moyen de Python 3.14.10 et `cryptography` 50.0.2 (OpenSSL 4.1.0 du 23 octobre 2026) |
+| `tests/vecteurs/hkdf.txt` | 8 cas HKDF-SHA-512 encadrés (N8), L = 32 : plusieurs morceaux d'IKM et de contexte, sel vide, IKM vide, frontière déplacée, sept et sept | réengendré le 2026-12-11 pour 0.4.0, hors du dépôt, l'encadrement écrit en Python indépendamment du code Rust, HKDF par OpenSSL, au moyen de Python 3.14.10 et `cryptography` 50.0.2 (OpenSSL 4.1.0 du 23 octobre 2026) |
 | `tests/vecteurs/argon2id.txt` | 4 cas Argon2id v0x13, L = 32, 64 et 256 Mio | engendré une fois hors du dépôt par la référence C d'Argon2 (paquet Arch `argon2` 20190702-7), recoupée par OpenSSL (mêmes versions que ci-dessus) |
 | `tests/vecteurs/wycheproof/ed25519_test.json` | 210 vecteurs Ed25519 de vérification (111 clés) | Wycheproof (C2SP), révision `c0cfeee0654850a5f407628a00381e6e685227cd` du 2026-11-29, `testvectors_v1/`, Apache-2.0, copié tel quel |
 | `tests/vecteurs/wycheproof/xchacha20_poly1305_test.json` | 315 vecteurs XChaCha20-Poly1305 | idem |
@@ -255,12 +260,10 @@ chaîne.
 
 Le générateur appelle OpenSSL et la référence C : il n'est pas versé au
 dépôt (D28). Ses sorties le sont, avec les outils et leurs versions en tête
-de chaque fichier ; un test vérifie que cette tête est présente. Les
-étiquettes `obsidienne.*` de `hkdf.txt` ne sont que des octets : ce sont les
-domaines du premier client, gardés pour que les deux dépôts recoupent les
-mêmes valeurs. Toutes ces valeurs sont des **vecteurs de test**.
+de chaque fichier ; un test vérifie que cette tête est présente. Toutes ces valeurs sont des **vecteurs de test**.
 
-**Wycheproof** (`tests/wycheproof.rs`, depuis 0.3.0). Les fichiers JSON sont
+**Wycheproof** (`src/vecteurs/wycheproof.rs`, construction de test de la
+crate depuis 0.4.0 ; `tests/wycheproof.rs` en 0.3.0). Les fichiers JSON sont
 copiés sans changement, avec la licence du projet
 (`tests/vecteurs/wycheproof/LICENSE`) et leur révision dans NOTICE ; un
 lecteur JSON de test d'une centaine de lignes les lit (plutôt que six crates
@@ -272,7 +275,7 @@ en silence, et le nombre lu égale le nombre annoncé par le fichier :
 | Ed25519 | 117 (tous les valides) | 81 : 64 invalides moins 12 inexprimables, plus les 29 « acceptables » | 12 : signatures de 63 octets ou moins, ou suivies d'octets de trop (`TruncatedSignature`, `SignatureWithGarbage`, `CompressedSignature`) ; `Signature` ne porte que 64 octets |
 | XChaCha20-Poly1305 | 246 (tous les valides) : `open` rend le clair, `seal` sous le même nonce rend le même chiffré | 60 (étiquette ou chiffré modifiés) : `Authentication` | 9 : nonces de 0 à 32 octets autres que 24 (`InvalidNonceSize`) ; `open` ne prend que `[u8; 24]` |
 | HKDF-SHA-256 (par la même crate) | 83 | 3 (sortie au-delà de 255 blocs) : `Length` | 0 |
-| HKDF-SHA-512 (chemin de `hkdf_sha512`) | 80, dont ceux de 32 octets à `info` non vide repassés par `hkdf_sha512` elle-même | 3 : `Length` | 0 |
+| HKDF-SHA-512 brute (extraction et expansion de `hkdf_sha512`, sans son encadrement) | 80 | 3 : `Length` | 0 |
 
 **Écart avec Wycheproof, voulu** : les 29 vecteurs Ed25519 « acceptables »
 (21 à clé `MixedOrderPublicKey`, 8 à clé `SmallOrderPublicKey`, signature
@@ -348,10 +351,12 @@ implantation qui ajouterait de la torsion serait refusée (aucune
 implantation honnête ne le fait). *Écarté* : ZIP-215 (sert l'accord des
 vérifications par lot, dont Onyx n'a pas besoin).
 
-### N4 — Domaine encadré par sa longueur (0.2.0)
+### N4 — Domaine encadré par sa longueur (0.2.0, préfixe en 0.4.0)
 
-Message signé : `longueur de l'étiquette (u64, petit-boutiste) ‖ étiquette
-‖ message`, jamais le message nu. *Raison* : la frontière entre étiquette et
+Message signé : `"onyx.sign.v1\0" ‖ longueur de l'étiquette (u64,
+petit-boutiste) ‖ étiquette ‖ message`, jamais le message nu. Le préfixe
+fixe (0.4.0, relecture S-1) sépare les signatures d'Onyx de tout autre
+protocole qui encadrerait une chaîne de la même façon avec la même clé. *Raison* : la frontière entre étiquette et
 message ne peut pas glisser. *Coût* : le message encadré est copié dans un
 tampon (une allocation par signature et par vérification) ; pour un gros
 contenu, le client signe son empreinte (`Sha256Stream`), comme Géode le fait
@@ -366,6 +371,18 @@ le jour où SLH-DSA (ou un autre) s'ajoute, chaque endroit qui vérifie devra
 le traiter, sous peine de ne pas compiler ; une signature n'est valide que
 si toutes ses moitiés présentes le sont, et la clé et la signature doivent
 avoir les mêmes moitiés. *Coût* : aucun aujourd'hui.
+
+### N8 — HKDF encadrée morceau par morceau (0.4.0)
+
+Relecture I-2 : `info = étiquette ‖ contexte`, sans longueur, n'était pas
+injectif (`Domain("a.b")` + `".v1"` = `Domain("a.b.v1")`). Depuis 0.4.0,
+IKM = `Σ LE64(|mᵢ|) ‖ mᵢ` et `info` = `LE64(|étiquette|) ‖ étiquette ‖
+Σ LE64(|cᵢ|) ‖ cᵢ`. *Raison* : l'encodage est injectif, donc deux appels
+différents donnent deux entrées HKDF différentes, même si un tiers choisit
+un morceau. *Coût* : **toutes les clés dérivées changent** (rupture des
+octets, version mineure) ; Obsidienne change de format ; huit octets par
+morceau. *Écarté* : un séparateur (ambigu si le morceau le contient) ;
+encadrer seulement l'étiquette (le contexte en morceaux restait ambigu).
 
 ### N6 — Une fonctionnalité Cargo par famille, aucune par défaut (0.3.0)
 
@@ -390,7 +407,7 @@ Décision du contrôleur sur le dossier de 0.2.0 : construction A de la
 24 octets d'aléa par étendue rangés dans le pointeur avec l'étiquette.
 *Raison* : ne dépend d'aucune garantie de non-réécriture. *Coût* : 24
 octets par pointeur, un tirage d'aléa par étendue. L'interface détachée sur
-place viendra en 0.4.0, avec le même `Nonce`.
+place viendra après les corrections de la relecture, avec le même `Nonce`.
 
 ## Sources
 

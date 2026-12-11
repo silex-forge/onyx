@@ -20,6 +20,29 @@
 //! (`chacha20poly1305`), `kdf` (`hkdf`, `sha2`), `argon` (`argon2`),
 //! `digest` (`sha2`, `subtle`), `secret` (`zeroize`), `sign`
 //! (`ed25519-dalek`, `curve25519-dalek`).
+//!
+//! Les primitives nues qui rejouent les vecteurs publics (nonce choisi,
+//! signature sans domaine, Argon2id sous les planchers) n'existent que dans
+//! la construction de test de la crate : un client ne peut pas les nommer.
+//!
+//! ```compile_fail
+//! let _ = onyx_crypto::aead::chacha20poly1305_for_vectors;
+//! ```
+//! ```compile_fail
+//! let _ = onyx_crypto::sign::ed25519_sign_for_vectors;
+//! ```
+//! ```compile_fail
+//! let _ = onyx_crypto::sign::ed25519_verify_for_vectors;
+//! ```
+//! ```compile_fail
+//! let _ = onyx_crypto::argon::argon2id_for_vectors;
+//! ```
+//! ```compile_fail
+//! let _ = onyx_crypto::kdf::hkdf_sha256_for_vectors;
+//! ```
+//! ```compile_fail
+//! let _ = onyx_crypto::kdf::hkdf_sha512_for_vectors;
+//! ```
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -56,6 +79,19 @@ compile_error!(
 );
 
 extern crate alloc;
+#[cfg(test)]
+extern crate std;
+
+#[cfg(all(
+    test,
+    any(
+        feature = "aead",
+        feature = "kdf",
+        feature = "password",
+        feature = "sign"
+    )
+))]
+mod vecteurs;
 
 #[cfg(feature = "aead")]
 pub mod aead;
@@ -78,7 +114,7 @@ pub use argon::KdfParams;
 pub use domain::Domain;
 pub use error::CryptoError;
 #[cfg(feature = "kdf")]
-pub use kdf::{hkdf_sha256_for_vectors, hkdf_sha512, hkdf_sha512_for_vectors};
+pub use kdf::hkdf_sha512;
 #[cfg(feature = "random")]
 pub use rng::{RandomError, RandomSource};
 pub use secret::{Key32, SecretBytes, scrub_stack};

@@ -132,9 +132,9 @@ pub fn argon2id(
 ///
 /// # Errors
 /// [`CryptoError::Argon2`] si la crate refuse les paramètres.
-#[doc(hidden)]
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub fn argon2id_for_vectors(
+pub(crate) fn argon2id_for_vectors(
     m_kib: u32,
     t: u32,
     p: u32,

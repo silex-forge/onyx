@@ -24,6 +24,8 @@ pub enum CryptoError {
     InvalidKey,
     /// Signature refusée : fausse, malléable, ou moitié manquante.
     Signature,
+    /// Étiquette de domaine vide.
+    EmptyDomain,
 }
 
 impl fmt::Display for CryptoError {
@@ -36,6 +38,7 @@ impl fmt::Display for CryptoError {
             Self::Random => "aléa indisponible",
             Self::InvalidKey => "clé publique refusée",
             Self::Signature => "signature refusée",
+            Self::EmptyDomain => "domaine vide",
         })
     }
 }
