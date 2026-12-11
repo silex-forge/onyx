@@ -6,9 +6,19 @@
 //! - la validation des paramètres d'Argon2id égale un prédicat écrit
 //!   autrement ;
 //! - la comparaison à temps constant égale l'égalité ;
+//! - une signature n'est acceptée que si clé, domaine, message et signature
+//!   sont restés identiques ;
+//! - une clé publique n'est acceptée que si elle est canonique, d'ordre
+//!   premier, selon un prédicat écrit autrement ;
+//! - SHA-256 en flux ne dépend pas du découpage ;
 //! - aucun cas ne panique.
 
+use curve25519_dalek::constants::{ED25519_BASEPOINT_POINT, EIGHT_TORSION};
+use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
+use curve25519_dalek::scalar::Scalar;
+use curve25519_dalek::traits::IsIdentity;
 use hkdf::Hkdf;
+use onyx_crypto::sign::{self, PublicKey, Signature, SigningKey};
 use onyx_crypto::{
     CryptoError, Domain, KdfParams, Key32, RandomError, RandomSource, aead, digest, hkdf_sha512,
     kdf::MAX_CONTEXT_PARTS,
@@ -36,6 +46,9 @@ pub const TARGETS: &[(&str, Target)] = &[
     ("hkdf_parts", hkdf_parts),
     ("kdf_params", kdf_params),
     ("ct_eq", ct_eq),
+    ("ed25519_verify", ed25519_verify),
+    ("ed25519_key", ed25519_key),
+    ("sha256_stream", sha256_stream),
 ];
 
 /// Source d'aléa qui rend exactement ces octets (vecteurs de test).
@@ -231,6 +244,108 @@ fn ct_eq(rng: &mut Rng) -> Result<Verdict, String> {
     })
 }
 
+/// Signe un message quelconque, change l'une des entrées (ou rien), puis
+/// vérifie.
+fn ed25519_verify(rng: &mut Rng) -> Result<Verdict, String> {
+    let signer = SigningKey::from_seed(&Key32::from_bytes(fixed(&rng.bytes(32))));
+    let public = signer.public_key().ed25519();
+    let label = rng.pick(LABELS, b"onyx.fuzz.v1");
+    let len = rng.index(200);
+    let message = rng.bytes(len);
+    let signature = *signer.sign(&Domain::new(label), &message).ed25519();
+    let (mut k2, mut m2, mut s2, mut l2) =
+        (public.to_vec(), message.clone(), signature.to_vec(), label);
+    match rng.below(5) {
+        0 => mutate(rng, &mut s2),
+        1 => mutate(rng, &mut m2),
+        2 => mutate(rng, &mut k2),
+        3 => l2 = rng.pick(LABELS, b"o"),
+        _ => {}
+    }
+    let k2: [u8; 32] = fixed(&k2);
+    let s2: [u8; 64] = fixed(&s2);
+    let unchanged = k2 == public && m2 == message && s2 == signature && l2 == label;
+    let key = match PublicKey::from_ed25519(&k2) {
+        Ok(key) => key,
+        Err(CryptoError::InvalidKey) if !unchanged => {
+            return Ok(Verdict::Refused("InvalidKey".into()));
+        }
+        Err(e) => return Err(format!("clé refusée : {e:?} (intacte : {unchanged})")),
+    };
+    match (
+        sign::verify(&key, &Domain::new(l2), &m2, &Signature::from_ed25519(s2)),
+        unchanged,
+    ) {
+        (Ok(()), true) => Ok(Verdict::Accepted),
+        (Err(CryptoError::Signature), false) => Ok(Verdict::Refused("Signature".into())),
+        (result, _) => Err(format!("{result:?}, entrées intactes : {unchanged}")),
+    }
+}
+
+/// Une clé quelconque, honnête, de petit ordre, à torsion, ou encodée
+/// autrement.
+// Opérations du groupe de la courbe (`+`, `*`) : pas d'entiers qui débordent.
+#[allow(clippy::arithmetic_side_effects)]
+fn key_candidate(rng: &mut Rng) -> [u8; 32] {
+    let scalar = Scalar::from(rng.next_u64());
+    let torsion = rng.pick(&EIGHT_TORSION, EIGHT_TORSION[0]);
+    match rng.below(5) {
+        0 => fixed(&rng.bytes(32)),
+        1 => (ED25519_BASEPOINT_POINT * scalar).compress().to_bytes(),
+        2 => (ED25519_BASEPOINT_POINT * scalar + torsion)
+            .compress()
+            .to_bytes(),
+        3 => torsion.compress().to_bytes(),
+        _ => {
+            // y + p pour un petit y : encodage non canonique s'il décode.
+            let mut alias = [0xffu8; 32];
+            alias[0] = 0xedu8.wrapping_add(u8::try_from(rng.below(19)).unwrap_or(0));
+            alias[31] = if rng.one_in(2) { 0x7f } else { 0xff };
+            alias
+        }
+    }
+}
+
+/// Validité selon un prédicat écrit autrement : réencodage identique, et
+/// `[8⁻¹]([8]P) = P` (aucune composante de torsion), hors identité.
+// Opérations du groupe de la courbe (`+`, `*`) : pas d'entiers qui débordent.
+#[allow(clippy::arithmetic_side_effects)]
+fn reference_key(bytes: &[u8; 32]) -> bool {
+    let Some(point) = CompressedEdwardsY(*bytes).decompress() else {
+        return false;
+    };
+    let inverse_8 = Scalar::from(8u8).invert();
+    let torsion_free: EdwardsPoint = point.mul_by_cofactor() * inverse_8;
+    point.compress().to_bytes() == *bytes && torsion_free == point && !point.is_identity()
+}
+
+fn ed25519_key(rng: &mut Rng) -> Result<Verdict, String> {
+    let bytes = key_candidate(rng);
+    let expected = reference_key(&bytes);
+    match (PublicKey::from_ed25519(&bytes), expected) {
+        (Ok(key), true) if key.ed25519() == bytes => Ok(Verdict::Accepted),
+        (Err(CryptoError::InvalidKey), false) => Ok(Verdict::Refused("InvalidKey".into())),
+        (result, _) => Err(format!(
+            "{bytes:02x?} : {result:?}, attendu valide : {expected}"
+        )),
+    }
+}
+
+/// L'empreinte en flux ne dépend pas du découpage.
+fn sha256_stream(rng: &mut Rng) -> Result<Verdict, String> {
+    let len = rng.index(2048);
+    let data = rng.bytes(len);
+    let mut stream = digest::Sha256Stream::new();
+    for part in split(rng, &data) {
+        stream.update(&part);
+    }
+    if stream.finalize() == digest::sha256(&data) {
+        Ok(Verdict::Accepted)
+    } else {
+        Err(format!("empreinte en flux différente ({len} octets)"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,10 +362,11 @@ mod tests {
         }
     }
 
-    /// Chaque cible atteint ses deux issues : acceptation et refus.
+    /// Chaque cible qui peut refuser atteint ses deux issues : acceptation
+    /// et refus (`sha256_stream` n'a rien à refuser).
     #[test]
     fn targets_reach_both_outcomes() {
-        for (name, target) in TARGETS {
+        for (name, target) in TARGETS.iter().filter(|(name, _)| *name != "sha256_stream") {
             let verdicts: Vec<Verdict> = (0..400u64)
                 .filter_map(|seed| target(&mut Rng::new(seed)).ok())
                 .collect();

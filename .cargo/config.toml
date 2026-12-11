@@ -3,7 +3,13 @@
 # en compilant poly1305). On y force les moteurs portables ; l'hôte garde
 # les moteurs SIMD choisis à l'exécution.
 [target.x86_64-unknown-none]
-rustflags = ["--cfg", 'poly1305_backend="soft"', "--cfg", 'chacha20_backend="soft"']
+# Même défaut pour le dorsal vectoriel de curve25519-dalek (Ed25519) : le
+# dorsal portable `serial` y est imposé.
+rustflags = [
+    "--cfg", 'poly1305_backend="soft"',
+    "--cfg", 'chacha20_backend="soft"',
+    "--cfg", 'curve25519_dalek_backend="serial"',
+]
 # Cargo ne transmet pas ce fichier aux clients d'Onyx : chacun doit poser
 # les mêmes options, sans quoi `onyx-crypto` refuse de se construire sur
 # cette cible (garde de lib.rs, vérifiée par check.sh).

@@ -84,6 +84,17 @@ fn secret_efface_a_la_liberation() {
     );
 }
 
+/// La clé secrète Ed25519 (graine du motif) est effacée à la libération.
+#[test]
+fn cle_de_signature_effacee_a_la_liberation() {
+    use onyx_crypto::sign::SigningKey;
+    let seed = Key32::from_bytes([MARK; 32]);
+    assert_eq!(
+        dirty_frees(|| drop(black_box(Box::new(SigningKey::from_seed(&seed))))),
+        0
+    );
+}
+
 #[test]
 fn debug_ne_montre_rien() {
     let k = Key32::from_bytes([MARK; 32]);

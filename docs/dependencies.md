@@ -11,6 +11,8 @@ Onyx n'écrit aucune primitive cryptographique. La bibliothèque
 | Crate | Version | Licence | Rôle | Audit publié |
 |---|---|---|---|---|
 | `chacha20poly1305` | =0.11.0 | MIT OR Apache-2.0 | XChaCha20-Poly1305 | NCC Group, 2020, série 0.3 seulement |
+| `ed25519-dalek` | =3.0.0 | BSD-3-Clause | Ed25519 (`verify_strict`, signature) | aucun sourcé à cette version |
+| `curve25519-dalek` | =5.1.0 | BSD-3-Clause | décodage canonique (`decompress_rfc8032`), contrôle de torsion | Quarkslab, 2019, série 1.x seulement |
 | `argon2` | =0.6.0 | MIT OR Apache-2.0 | Argon2id | aucun |
 | `hkdf` | =0.13.0 | MIT OR Apache-2.0 | HKDF-SHA-512 | aucun |
 | `sha2` | =0.11.3 | MIT OR Apache-2.0 | SHA-256, SHA-512 | aucun |
@@ -19,7 +21,13 @@ Onyx n'écrit aucune primitive cryptographique. La bibliothèque
 
 Fonctions activées : `argon2` sans ses fonctions par défaut, avec `alloc` et
 `zeroize` ; `chacha20poly1305` sans ses fonctions par défaut, avec `zeroize` ;
-`zeroize` avec `alloc`. Sources de l'état d'audit : [conception,
+`zeroize` avec `alloc` ; `ed25519-dalek` sans ses fonctions par défaut, avec
+`fast` (tables précalculées de la base) et `zeroize` (les mêmes que Géode) ;
+`curve25519-dalek` sans ses fonctions par défaut. Avis RustSec connus des
+crates d'Ed25519, corrigés dans les versions employées : RUSTSEC-2022-0093
+(oracle de double clé publique d'`ed25519-dalek`, corrigé en 2.0),
+RUSTSEC-2024-0344 (canal temporel de `curve25519-dalek`, corrigé en 4.1.3).
+Sources de l'état d'audit : [conception,
 §9](design/conception.md#9-audit).
 
 ## Transitives
@@ -29,18 +37,26 @@ Toutes du projet RustCrypto, sous MIT OR Apache-2.0 : `aead` 0.6.1,
 `cfg-if` 1.0.5, `chacha20` 0.10.2, `cipher` 0.5.2, `cmov` 0.5.4,
 `cpufeatures` 0.3.2, `crypto-common` 0.2.2, `ctutils` 0.4.9, `digest`
 0.11.3, `hmac` 0.13.0, `hybrid-array` 0.4.16, `inout` 0.2.6, `poly1305`
-0.9.1, `typenum` 1.20.1, `universal-hash` 0.6.1.
+0.9.1, `typenum` 1.20.1, `universal-hash` 0.6.1 ; pour Ed25519,
+`ed25519` 3.0.0 et `signature` 3.0.0 (RustCrypto, MIT OR Apache-2.0).
+
+À la construction seulement (aucun code embarqué), pour `curve25519-dalek` :
+`rustc_version` 0.4.1 et `semver` 1.0.28 (script de construction), et, pour
+son dorsal vectoriel de l'hôte, la macro `curve25519-dalek-derive` 0.1.1
+avec `proc-macro2` 1.0.107, `quote` 1.0.47, `syn` 2.0.119 et
+`unicode-ident` 1.0.27 (MIT OR Apache-2.0). `fiat-crypto` 0.3.0 figure dans
+`Cargo.lock` comme dorsal facultatif, jamais construit.
 
 ## Banc de fuzzing
 
-`onyx-fuzz` (hôte, non publiée) ne tire rien de plus : `hkdf` et `sha2` y
-servent de référence, appelées directement.
+`onyx-fuzz` (hôte, non publiée) ne tire rien de plus : `hkdf`, `sha2` et
+`curve25519-dalek` y servent de référence, appelées directement.
 
 ## Cible sans `std`
 
-Pour `x86_64-unknown-none`, les moteurs portables de `poly1305` et de
-`chacha20` sont exigés (rustc 1.96.0 plante sur le moteur AVX2 de
-`poly1305`) : voir [conception, §7](design/conception.md#7-cible-sans-std--le-plantage-de-rustc-1960).
+Pour `x86_64-unknown-none`, les moteurs portables de `poly1305`, de
+`chacha20` et de `curve25519-dalek` sont exigés (rustc 1.96.0 plante sur le
+moteur AVX2 de `poly1305` et sur le dorsal vectoriel de `curve25519-dalek`) : voir [conception, §7](design/conception.md#7-cible-sans-std--le-plantage-de-rustc-1960).
 
 ## Règles
 

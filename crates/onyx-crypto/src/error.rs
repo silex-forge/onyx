@@ -3,8 +3,10 @@
 use core::fmt;
 
 /// Refus d'une opération cryptographique. Aucune variante ne porte de
-/// donnée : un refus ne dit jamais pourquoi au-delà de sa nature.
+/// donnée : un refus ne dit jamais pourquoi au-delà de sa nature. De
+/// nouvelles variantes viendront avec de nouvelles primitives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CryptoError {
     /// Étiquette AEAD fausse : chiffré, nonce, données associées ou clé
     /// modifiés, ou chiffré plus court que l'étiquette.
@@ -17,6 +19,11 @@ pub enum CryptoError {
     Length,
     /// La source d'aléa a refusé.
     Random,
+    /// Clé publique refusée : encodage non canonique, hors de la courbe,
+    /// point de petit ordre ou à composante de torsion.
+    InvalidKey,
+    /// Signature refusée : fausse, malléable, ou moitié manquante.
+    Signature,
 }
 
 impl fmt::Display for CryptoError {
@@ -27,6 +34,8 @@ impl fmt::Display for CryptoError {
             Self::Argon2 => "Argon2id a échoué",
             Self::Length => "longueur de dérivation impossible",
             Self::Random => "aléa indisponible",
+            Self::InvalidKey => "clé publique refusée",
+            Self::Signature => "signature refusée",
         })
     }
 }

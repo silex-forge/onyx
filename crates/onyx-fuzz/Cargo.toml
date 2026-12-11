@@ -9,9 +9,11 @@ rust-version.workspace = true
 publish.workspace = true
 
 # `hkdf` et `sha2` servent de référence : la cible `hkdf_parts` compare
-# l'enveloppe d'Onyx à la crate nue appelée autrement.
+# l'enveloppe d'Onyx à la crate nue appelée autrement ; `curve25519-dalek`,
+# à la cible `ed25519_key`, pour un prédicat de validité écrit autrement.
 [dependencies]
 onyx-crypto = { path = "../onyx-crypto" }
+curve25519-dalek.workspace = true
 hkdf.workspace = true
 sha2.workspace = true
 

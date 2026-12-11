@@ -268,3 +268,32 @@ fn ct_eq_is_equality() {
     assert!(!ct_eq(b"abc", b"ab"));
     assert!(!ct_eq(b"", b"a"));
 }
+
+/// SHA-256 en flux : n'importe quel découpage donne l'empreinte d'un seul
+/// tenant ; le million de « a » de FIPS 180-4 (exemples du NIST).
+#[test]
+fn sha256_stream_equals_one_shot() {
+    use onyx_crypto::digest::{Sha256Stream, sha256};
+    let data: Vec<u8> = (0..1000u32).map(|i| (i * 7 + 3) as u8).collect();
+    for chunk in [1usize, 3, 63, 64, 65, 1000] {
+        let mut s = Sha256Stream::new();
+        for part in data.chunks(chunk) {
+            s.update(part);
+        }
+        assert_eq!(s.finalize(), sha256(&data), "morceaux de {chunk}");
+    }
+    assert_eq!(Sha256Stream::default().finalize(), sha256(b""));
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn fips180_sha256_million_a() {
+    let mut s = onyx_crypto::digest::Sha256Stream::new();
+    for _ in 0..1000 {
+        s.update(&[b'a'; 1000]);
+    }
+    assert_eq!(
+        s.finalize().to_vec(),
+        hex("cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")
+    );
+}

@@ -36,7 +36,7 @@ domaine d'un client, ni format de fichier. Ces choses vivent chez le client
 - Lints refusés dans la bibliothèque : arithmétique qui déborde, indexation,
   `unwrap`, `expect`, `panic`, conversions qui tronquent.
 
-## 3. Interface (0.1.0)
+## 3. Interface (0.2.0)
 
 | Élément | Rôle |
 |---|---|
@@ -50,13 +50,19 @@ domaine d'un client, ni format de fichier. Ces choses vivent chez le client
 | `hkdf_sha512(domain, salt, ikm, context)` | 32 octets ; `info` = étiquette ‖ contexte ; morceaux équivalents à leur concaténation ; sept morceaux de contexte au plus |
 | `KdfParams` | paramètres d'Argon2id, toujours dans les bornes (64 Mio à 1 Gio, 3 à 64 passes, 1 à 16 voies) |
 | `argon::argon2id(params, phrase, sel)` | 32 octets |
-| `digest::sha256`, `digest::ct_eq` | empreinte ; égalité à temps constant |
+| `digest::sha256`, `digest::Sha256Stream` | empreinte d'un tenant, ou en flux (`update` puis `finalize`), indépendante du découpage |
+| `digest::ct_eq` | égalité à temps constant |
+| `sign::PublicKey` | clé publique de signature, validée à la construction (`from_ed25519`) : encodage canonique, point d'ordre premier ; moitié post-quantique réservée ; `Copy` |
+| `sign::SigningKey` | clé secrète Ed25519 (`from_seed`, `random`), effacée, ni `Clone` ni `Copy`, `Debug` muet |
+| `sign::Signature` | moitié Ed25519 de 64 octets ; moitié post-quantique réservée |
+| `SigningKey::sign(domain, message)`, `sign::verify(key, domain, message, signature)` | signature déterministe et vérification stricte du message encadré par `sign::signed_message` |
 | `scrub_stack` | réécrit 16 Kio de pile morte, après chaque dérivation |
 | `CryptoError` | refus sans donnée : la nature, jamais le détail |
 
-Trois fonctions cachées de la documentation (`*_for_vectors`) rejouent les
+Cinq fonctions cachées de la documentation (`*_for_vectors`) rejouent les
 vecteurs officiels de primitives qu'Onyx n'offre pas encore autrement
-(ChaCha20-Poly1305 à nonce de 12 octets, HKDF-SHA-256, Argon2id complet).
+(ChaCha20-Poly1305 à nonce de 12 octets, HKDF-SHA-256, Argon2id complet,
+Ed25519 sans domaine en signature et en vérification).
 Elles disparaîtront quand de vrais usages, TLS en tête, les remplaceront.
 
 ## 4. Invariants garantis par construction
@@ -74,6 +80,11 @@ Elles disparaîtront quand de vrais usages, TLS en tête, les remplaceront.
 | I9 | Un chiffré modifié n'est jamais ouvert | étiquette vérifiée avant de rendre le clair | `xchacha_refuses_any_changed_byte`, cible `aead_open` |
 | I10 | Argon2id ne tourne jamais sous ses planchers | `KdfParams` validé à la construction | `kdf_params_bounds`, cible `kdf_params` |
 | I11 | Comparaison de secrets à temps constant | `subtle` | `ct_eq_is_equality`, cible `ct_eq` |
+| I12 | Une clé publique acceptée est canonique et d'ordre premier | `decompress_rfc8032`, refus du petit ordre et de la torsion | `small_order_keys_are_refused`, `mixed_order_keys_are_refused`, `non_canonical_key_encodings_are_refused`, cible `ed25519_key` (prédicat écrit autrement) |
+| I13 | Une signature est non malléable | `verify_strict` : `S < ℓ`, `R` canonique et d'ordre non petit | `non_canonical_s_is_refused`, `any_flipped_bit_is_refused` |
+| I14 | Une signature ne vaut que pour son domaine et son message | message encadré : longueur de l'étiquette ‖ étiquette ‖ message | `domain_separated_sign_and_verify`, `domain_and_message_cannot_be_shifted`, cible `ed25519_verify` |
+| I15 | Toutes les moitiés d'une signature sont exigées | moitié post-quantique de type vide : toujours absente, et tout futur algorithme devra être traité partout | `match` exhaustif dans `verify_raw` ; `signing_is_deterministic_and_keys_round_trip` |
+| I16 | La clé secrète de signature est effacée | `zeroize` d'`ed25519-dalek`, `scrub_stack` après chaque usage | `cle_de_signature_effacee_a_la_liberation` |
 
 ## 5. Modèle de menace d'une bibliothèque cryptographique
 
@@ -109,7 +120,25 @@ deux formats), ou deux usages qui obtiennent la même clé dérivée.
 propre domaine (`projet.usage.v1`).
 *Limite* : rien n'empêche un client d'employer une `Key32` pour deux
 algorithmes ; la règle est écrite, pas typée (piste : une clé typée par
-usage, à décider avec Ardoise).
+usage, à décider avec Ardoise). `SigningKey::from_seed` prend une `Key32` :
+la graine d'une clé de signature doit être dérivée sous son propre domaine,
+ou tirée de l'aléa.
+
+### 5.3 bis Signatures
+
+*Menace* : clé publique piégée (point de petit ordre : une signature
+« universelle » `R` = point de petit ordre, `S` = 0, passe une vérification
+laxiste pour tout message), clé à composante de torsion (deux vérificateurs
+qui ne s'accordent pas), signature malléable (`S + ℓ`), encodages non
+canoniques, signature d'un usage rejouée dans un autre, signature partielle
+d'un schéma hybride.
+*Défense* : I12 à I15. Le choix est le plus strict des choix courants :
+plus strict que ZIP-215 (qui accepte les encodages non canoniques et la
+torsion, pour l'accord entre vérificateurs par lot) et que la RFC 8032 seule
+(qui accepte une clé à torsion). Une clé honnête, `[s]B`, passe toujours.
+*Limite* : une signature Ed25519 seule n'est pas post-quantique ; la place de
+la seconde moitié est réservée, vide tant qu'aucune implantation Rust de
+SLH-DSA n'a d'audit publié. Pas de vérification par lot.
 
 ### 5.4 Données hostiles
 
@@ -173,10 +202,11 @@ mineure ; chaque client passe à la sienne quand il le décide.
 
 Sur `x86_64-unknown-none` (sans virgule flottante matérielle), rustc 1.96.0
 plante, SIGILL dans LLVM, en compilant le moteur AVX2 de `poly1305` (constaté
-le 2026-12-11 en construisant Obsidienne). Contournement : les moteurs
-portables de `poly1305` et de `chacha20`, par
-`--cfg poly1305_backend="soft"` et `--cfg chacha20_backend="soft"`. L'hôte
-garde les moteurs SIMD, choisis à l'exécution.
+le 2026-12-11 en construisant Obsidienne) et le dorsal vectoriel de
+`curve25519-dalek` (constaté le même jour par Géode). Contournement : les
+moteurs portables, par `--cfg poly1305_backend="soft"`,
+`--cfg chacha20_backend="soft"` et `--cfg curve25519_dalek_backend="serial"`.
+L'hôte garde les moteurs SIMD, choisis à l'exécution.
 
 Ces options vivent dans `.cargo/config.toml`, que Cargo **ne transmet pas**
 aux clients. D'où la garde de `lib.rs` : sur cette cible, sans les deux
@@ -191,7 +221,8 @@ besoin tant que le défaut existe ; à revoir à chaque changement de chaîne.
 
 | Fichier ou test | Contenu | Provenance |
 |---|---|---|
-| `tests/vecteurs.rs` | ChaCha20-Poly1305, XChaCha20-Poly1305, HKDF-SHA-256, Argon2id, SHA-256 | publications : RFC 8439 §2.8.2, draft-irtf-cfrg-xchacha-03 §A.3.1, RFC 5869 annexe A, RFC 9106 §5.3, FIPS 180-4 (exemples du NIST) |
+| `tests/vecteurs.rs` | ChaCha20-Poly1305, XChaCha20-Poly1305, HKDF-SHA-256, Argon2id, SHA-256 d'un tenant et en flux (dont le million de « a ») | publications : RFC 8439 §2.8.2, draft-irtf-cfrg-xchacha-03 §A.3.1, RFC 5869 annexe A, RFC 9106 §5.3, FIPS 180-4 (exemples du NIST) |
+| `tests/signature.rs` | Ed25519 : TEST 1 à 3 ; cas limites (huit points de petit ordre, clé à torsion, encodages `y + p`, point hors courbe, `S + ℓ`, chaque bit retourné) | RFC 8032 §7.1 ; cas limites construits dans le test à partir des constantes publiques de `curve25519-dalek` (`EIGHT_TORSION`) et de `p` et `ℓ`, d'après Chalkias, Garillot et Nikolaenko, *Taming the many EdDSAs* (2020) |
 | `tests/vecteurs/hkdf.txt` | 8 cas HKDF-SHA-512, L = 32 | engendré une fois hors du dépôt par OpenSSL, au moyen de Python 3.14.10 et `cryptography` 50.0.2 (OpenSSL 4.1.0 du 23 octobre 2026) |
 | `tests/vecteurs/argon2id.txt` | 4 cas Argon2id v0x13, L = 32, 64 et 256 Mio | engendré une fois hors du dépôt par la référence C d'Argon2 (paquet Arch `argon2` 20190702-7), recoupée par OpenSSL (mêmes versions que ci-dessus) |
 
@@ -207,6 +238,8 @@ mêmes valeurs. Toutes ces valeurs sont des **vecteurs de test**.
 | Crate | Version | Audit publié |
 |---|---|---|
 | `chacha20poly1305` | 0.11.0 | NCC Group, 2020, sur la série 0.3 seulement [S1] |
+| `curve25519-dalek` | 5.1.0 | Quarkslab, 2019, sur la série 1.x seulement [S4] |
+| `ed25519-dalek` | 3.0.0 | aucun que nous ayons pu sourcer à cette version |
 | `argon2` | 0.6.0 | aucun [S2] |
 | `hkdf`, `sha2`, `subtle`, `zeroize` | voir [dépendances](../dependencies.md) | aucun connu |
 
@@ -246,6 +279,38 @@ Cargo ne permet pas à une bibliothèque d'imposer des options de compilation
 *Écarté* : dupliquer les moteurs (aucune primitive maison) ; dépendre d'une
 fonction Cargo des crates (il n'en existe pas pour ces moteurs).
 
+### N3 — Vérification Ed25519 la plus stricte (0.2.0)
+
+Clé publique : encodage canonique (RFC 8032, §5.1.3), point ni de petit
+ordre ni à composante de torsion ; signature : `verify_strict`
+d'`ed25519-dalek` (équation sans cofacteur, `S < ℓ`, `R` canonique et d'ordre
+non petit). *Raison* : un seul verdict possible pour une signature donnée,
+quel que soit le vérificateur honnête ; aucun cas limite connu accepté.
+*Coût* : une multiplication scalaire de plus à la validation d'une clé
+(`is_torsion_free`), une fois par clé ; une clé produite par une
+implantation qui ajouterait de la torsion serait refusée (aucune
+implantation honnête ne le fait). *Écarté* : ZIP-215 (sert l'accord des
+vérifications par lot, dont Onyx n'a pas besoin).
+
+### N4 — Domaine encadré par sa longueur (0.2.0)
+
+Message signé : `longueur de l'étiquette (u64, petit-boutiste) ‖ étiquette
+‖ message`, jamais le message nu. *Raison* : la frontière entre étiquette et
+message ne peut pas glisser. *Coût* : le message encadré est copié dans un
+tampon (une allocation par signature et par vérification) ; pour un gros
+contenu, le client signe son empreinte (`Sha256Stream`), comme Géode le fait
+déjà. *Écarté* : Ed25519ctx (contexte limité à 255 octets et peu
+d'implantations) ; préhachage maison.
+
+### N5 — Moitié post-quantique de type vide (0.2.0)
+
+La place de la seconde moitié est un `Option` d'un type sans variante :
+toujours absente, et sa vérification est un `match` exhaustif. *Raison* :
+le jour où SLH-DSA (ou un autre) s'ajoute, chaque endroit qui vérifie devra
+le traiter, sous peine de ne pas compiler ; une signature n'est valide que
+si toutes ses moitiés présentes le sont, et la clé et la signature doivent
+avoir les mêmes moitiés. *Coût* : aucun aujourd'hui.
+
 ## Sources
 
 Consultées le 2026-12-11.
@@ -259,4 +324,10 @@ Consultées le 2026-12-11.
 - [S3] RustCrypto, `KDFs`, ticket 215 (bloc de sortie de
   `expand_multi_info` laissé sur la pile, `hkdf` 0.12.4 et 0.13.0) :
   <https://github.com/RustCrypto/KDFs/issues/215>
-- RFC 8439, RFC 5869, RFC 9106, draft-irtf-cfrg-xchacha-03, FIPS 180-4.
+- [S4] dalek-cryptography, `curve25519-dalek`, CHANGELOG, version 1.2.3
+  (« Fix an issue identified by a Quarkslab audit ») :
+  <https://github.com/dalek-cryptography/curve25519-dalek/blob/main/curve25519-dalek/CHANGELOG.md>
+- K. Chalkias, F. Garillot, V. Nikolaenko, *Taming the many EdDSAs*, SSR
+  2020.
+- RFC 8439, RFC 5869, RFC 9106, RFC 8032, draft-irtf-cfrg-xchacha-03,
+  FIPS 180-4.

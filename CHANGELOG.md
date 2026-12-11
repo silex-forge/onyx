@@ -1,5 +1,42 @@
 # Journal des versions d'Onyx
 
+## 0.2.0 — 2026-12-11 · « Le sceau »
+
+- Signatures Ed25519 pour Géode, Galet et la mise à jour du système
+  (module `sign`), par `ed25519-dalek` 3.0.0 et `curve25519-dalek` 5.1.0,
+  les versions et fonctions de Géode : `PublicKey` validée à la construction
+  (encodage canonique selon la RFC 8032 §5.1.3, refus des huit points de
+  petit ordre et de toute composante de torsion), vérification stricte
+  (`verify_strict` : `S` et `R` canoniques, `R` d'ordre non petit),
+  `SigningKey` effacée, ni `Clone` ni `Copy`, `Debug` muet, tirée de l'aléa
+  (qui peut refuser) ou d'une graine.
+- Séparation de domaine obligatoire : le message signé est `longueur de
+  l'étiquette ‖ étiquette ‖ message`, jamais le message nu.
+- Forme hybride : `PublicKey` et `Signature` ont une moitié post-quantique
+  réservée, d'un type sans variante (aucune implantation Rust auditée à ce
+  jour) ; une signature n'est valide que si toutes ses moitiés le sont, et
+  tout futur algorithme devra être traité à la compilation.
+- SHA-256 en flux (`digest::Sha256Stream`), pour le hachage par blocs.
+- `CryptoError` : variantes `InvalidKey` et `Signature`, et
+  `#[non_exhaustive]` pour que les prochaines n'obligent plus les clients à
+  changer leurs `match`.
+- Garde de la cible sans `std` étendue au dorsal vectoriel de
+  `curve25519-dalek`, qui fait aussi planter rustc 1.96.0 : un client qui
+  passe à 0.2.0 ajoute `--cfg curve25519_dalek_backend="serial"` à ses
+  options pour `x86_64-unknown-none`.
+- Tests : RFC 8032 §7.1 (TEST 1 à 3), chaque bit retourné, `S + ℓ`, points
+  de petit ordre, clé à torsion, encodages `y + p`, point hors courbe, domaine
+  et frontière étiquette-message, SHA-256 en flux (dont le million de « a »
+  de FIPS 180-4), effacement de la clé de signature ; trois cibles de
+  fuzzing de plus (`ed25519_verify`, `ed25519_key` contre un prédicat écrit
+  autrement, `sha256_stream`), 20 s chacune sans défaut ; mutations :
+  89 mutants, 47 tués, 42 non viables, aucun survivant (deux accesseurs
+  `is_hybrid`, toujours faux tant que la moitié post-quantique est vide,
+  étaient des mutants équivalents : retirés).
+- Conception (interface, invariants I12 à I16, menaces des signatures,
+  décisions N3 à N5), feuille de route (§1 fait), dépendances (nouvelles
+  crates, état d'audit, avis RustSec) et README à jour.
+
 ## 0.1.0 — 2026-12-11 · « Extraction d'Obsidienne »
 
 - Onyx devient un projet à part, la couche cryptographique commune de Silex

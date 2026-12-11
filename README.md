@@ -6,25 +6,29 @@ système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
 ses projets portent des noms de pierres et vivent sous
 [`silex-forge`](https://github.com/silex-forge).
 
-**État : 0.1.0 — extraction d'Obsidienne, aucune fonction nouvelle.** Onyx
-est sorti du dépôt du coffre de mots de passe
-[Obsidienne](https://github.com/silex-forge/obsidienne), son premier client,
-avec son historique. Ce n'est pas une bibliothèque prête pour la production.
+**État : 0.2.0 — ce qu'il faut à Géode : Ed25519 strict et SHA-256 en
+flux.** Onyx est sorti, avec son historique, du dépôt du coffre de mots de
+passe [Obsidienne](https://github.com/silex-forge/obsidienne), son premier
+client (0.1.0) ; 0.2.0 ajoute les signatures et le hachage par blocs dont le
+répertoire d'applications Géode a besoin. Ce n'est pas une bibliothèque prête
+pour la production.
 
 ## À lire avant tout : l'état d'audit
 
 **Aucune des primitives Rust qu'Onyx enveloppe n'a d'audit publié à sa
-version employée.** La seule exception sourcée est partielle :
-`chacha20poly1305` a été audité par NCC Group en 2020, sur la série 0.3 ;
-Onyx emploie la 0.11. `argon2`, `hkdf`, `sha2`, `subtle` et `zeroize`
-n'ont, à notre connaissance, aucun audit publié. Onyx lui-même n'a jamais
-été audité.
+version employée.** Les seules exceptions sourcées portent sur des versions
+anciennes : `chacha20poly1305` a été audité par NCC Group en 2020, sur la
+série 0.3 (Onyx emploie la 0.11) ; `curve25519-dalek` a été audité par
+Quarkslab en 2019, sur la série 1.x (Onyx emploie la 5.1.0, sous
+`ed25519-dalek` 3.0.0). `argon2`, `hkdf`, `sha2`, `subtle`, `zeroize` et
+`ed25519-dalek` 3.0.0 n'ont, à notre connaissance, aucun audit publié. Onyx
+lui-même n'a jamais été audité.
 
 Ce qui compense, sans remplacer un audit :
 
 - versions **figées exactement** (`=X.Y.Z`) et `Cargo.lock` versionné ;
 - vecteurs officiels (RFC 8439, draft XChaCha A.3.1, RFC 5869, RFC 9106,
-  FIPS 180-4) ;
+  RFC 8032, FIPS 180-4) et cas limites connus d'Ed25519 ;
 - vecteurs indépendants, engendrés une fois hors du dépôt par OpenSSL et la
   référence C d'Argon2, dont la provenance est écrite dans chaque fichier ;
 - fuzzing déterministe, mutations, Miri.
@@ -45,6 +49,12 @@ Ce qui compense, sans remplacer un audit :
 - **L'aléa refuse sans entropie** : toute fonction qui tire de l'aléa rend
   une erreur si la source fournie par l'appelant refuse, jamais une valeur
   faible.
+- **Une signature ne vaut que pour son usage, sa clé et son message** :
+  vérification Ed25519 stricte (refus des clés non canoniques, de petit
+  ordre ou à composante de torsion, de `S` et de `R` non canoniques), sous
+  un `Domain` obligatoire ; forme hybride, où une signature n'est valide que
+  si toutes ses moitiés le sont (la moitié post-quantique a sa place,
+  vide tant qu'aucune implantation Rust auditée n'existe).
 - **Les comparaisons de secrets sont à temps constant** (`digest::ct_eq`).
 - **Argon2id refuse les paramètres faibles** : 64 Mio et trois passes au
   minimum.
@@ -64,20 +74,20 @@ Ce qui compense, sans remplacer un audit :
 - **L'usage hors de son interface** : les fonctions `*_for_vectors`,
   cachées de la documentation, ne servent qu'aux vecteurs officiels.
 
-## Ce qu'il y a dedans (0.1.0)
+## Ce qu'il y a dedans (0.2.0)
 
 | Module | Contenu | Crate tierce |
 |---|---|---|
 | `aead` | XChaCha20-Poly1305, nonce à usage unique | `chacha20poly1305` =0.11.0 |
 | `kdf` | HKDF-SHA-512 à domaine obligatoire, balayage de pile | `hkdf` =0.13.0, `sha2` =0.11.3 |
 | `argon` | Argon2id v0x13 à paramètres bornés | `argon2` =0.6.0 |
-| `digest` | SHA-256, comparaison à temps constant | `sha2`, `subtle` =2.6.1 |
+| `digest` | SHA-256 d'un tenant ou en flux, comparaison à temps constant | `sha2`, `subtle` =2.6.1 |
+| `sign` | Ed25519 strict, sous domaine, de forme hybride | `ed25519-dalek` =3.0.0, `curve25519-dalek` =5.1.0 |
 | `secret` | `Key32`, `SecretBytes` | `zeroize` =1.9.2 |
 | `rng` | `RandomSource`, fournie par l'appelant | — |
 
-La suite, client par client (Ed25519 et hachage en flux pour Géode,
-chiffrement par étendue pour Ardoise, hachage de mot de passe stockable pour
-les comptes, puis TLS et SSH), est dans la
+La suite, client par client (chiffrement par étendue pour Ardoise, hachage
+de mot de passe stockable pour les comptes, puis TLS et SSH), est dans la
 [feuille de route](docs/design/feuille-de-route.md).
 
 ## Employer Onyx
@@ -91,13 +101,18 @@ onyx-crypto = { git = "https://github.com/silex-forge/onyx", rev = "<SHA complet
 ```
 
 **Sur `x86_64-unknown-none`**, rustc 1.96.0 plante (SIGILL dans LLVM) en
-compilant le moteur AVX2 de `poly1305`. Le contournement, des moteurs
-portables, est une option de compilation que Cargo ne transmet pas d'un
-dépôt à ses clients. Chaque client la pose dans son `.cargo/config.toml` :
+compilant le moteur AVX2 de `poly1305` et le dorsal vectoriel de
+`curve25519-dalek`. Le contournement, des moteurs portables, est une option
+de compilation que Cargo ne transmet pas d'un dépôt à ses clients. Chaque
+client la pose dans son `.cargo/config.toml` :
 
 ```toml
 [target.x86_64-unknown-none]
-rustflags = ["--cfg", 'poly1305_backend="soft"', "--cfg", 'chacha20_backend="soft"']
+rustflags = [
+    "--cfg", 'poly1305_backend="soft"',
+    "--cfg", 'chacha20_backend="soft"',
+    "--cfg", 'curve25519_dalek_backend="serial"',
+]
 ```
 
 Sans elle, `onyx-crypto` refuse de se construire sur cette cible et affiche

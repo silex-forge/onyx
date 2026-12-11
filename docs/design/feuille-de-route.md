@@ -1,15 +1,15 @@
 # Feuille de route d'Onyx, client par client
 
 Ce qu'il faudra ajouter à Onyx pour chacun de ses clients, dans l'ordre
-prévu, avec les questions encore ouvertes. Rien de ce qui suit n'est écrit à
-0.1.0. Chaque ajout suit les règles de la [conception](conception.md#2-règles) :
+prévu, avec les questions encore ouvertes. Le §1 est écrit (0.2.0), sauf
+l'empreinte par arbre ; le reste ne l'est pas. Chaque ajout suit les règles de la [conception](conception.md#2-règles) :
 crate Rust pure vérifiée (audit, `no_std`, aucun C), version figée,
 vecteurs officiels, fuzzing, mutations, Miri, et une interface qui rend le
 mauvais usage difficile à écrire.
 
 | Version prévue | Client | Ajout |
 |---|---|---|
-| 0.2.0 | Géode, Galet, mise à jour du système | Ed25519 en vérification stricte et en signature ; SHA-256 en flux |
+| 0.2.0 (**fait**) | Géode, Galet, mise à jour du système | Ed25519 en vérification stricte et en signature ; SHA-256 en flux |
 | 0.3.0 | Ardoise | chiffrement par étendue, étiquette à part, nonce à construction sûre |
 | 0.4.0 | comptes (`accountd`), `vaultd` | hachage de mot de passe stockable ; dérivation de longueur choisie ; enveloppe de clé |
 | plus tard | TLS (Géode, étape 7) | X25519, AES-GCM, ChaCha20-Poly1305 à 12 octets, HKDF-SHA-256 et SHA-384, vérification P-256 |
@@ -17,6 +17,10 @@ mauvais usage difficile à écrire.
 | dès qu'un second dépôt en a besoin | tous | générateur de test déterministe sous une fonction `test-utils`, refusée en production |
 
 ## 1. Géode : signatures et hachage par blocs
+
+**Fait à 0.2.0** : module `sign` et `digest::Sha256Stream`, avec les choix
+N3 à N5 de la [conception](conception.md#10-décisions). Reste : l'empreinte
+par arbre.
 
 **Signatures Ed25519.** Géode vérifie les métadonnées et les paquets ; Galet
 et la mise à jour du système vérifieront les images. Crate : `ed25519-dalek`,
