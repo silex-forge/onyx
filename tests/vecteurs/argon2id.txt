@@ -1,5 +1,6 @@
-# Argon2id v0x13, L = 32, calculé par la référence C (`argon2`) et recoupé
-# par `cryptography`. VECTEURS DE TEST.
+# Argon2id v0x13, L = 32. VECTEURS DE TEST.
+# Produit une fois hors du dépôt par la référence C, recoupée par OpenSSL :
+# Python 3.14.10, cryptography 50.0.2 (OpenSSL 4.1.0 23 Oct 2026), référence C argon2 20190702-7.
 
 nom = minimum p1
 phrase = 7665637465757220646520746573742031

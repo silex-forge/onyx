@@ -1,4 +1,5 @@
-# HKDF-SHA-512, L = 32, calculé par `cryptography` (OpenSSL). VECTEURS DE TEST.
+# HKDF-SHA-512, L = 32. VECTEURS DE TEST.
+# Produit une fois hors du dépôt par OpenSSL : Python 3.14.10, cryptography 50.0.2 (OpenSSL 4.1.0 23 Oct 2026), référence C argon2 20190702-7.
 
 nom = vwk ordinaire
 sel = 101112131415161718191a1b1c1d1e1f
