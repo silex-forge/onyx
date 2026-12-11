@@ -1,5 +1,29 @@
 # Journal des versions d'Onyx
 
+## 0.5.0 — 2026-12-11 · « La mémoire rendue »
+
+Suite des corrections de la relecture adverse `onyx-review-1` : Argon2id.
+Les octets dérivés ne changent pas ; l'interface s'étend
+(`KdfPolicy`, `KdfParams::from_untrusted`) et refuse désormais une phrase
+vide.
+
+- **I-1** : la mémoire de travail d'Argon2id (64 Mio à 1 Gio) est allouée
+  par Onyx et effacée par `zeroize` avant d'être rendue, même sur erreur ;
+  `argon2` 0.6.0 la rendait sans l'effacer, et le relecteur recalculait la
+  clé depuis le dernier bloc libéré. Sa preuve (allocateur espion,
+  `Blake2b-256(LE32(32) ‖ dernier bloc)`) est devenue
+  `tests/argon_memoire.rs` : rouge sur 0.4.0 (« clé reconstruite depuis la
+  mémoire rendue »), vert depuis, la zone rendue étant entièrement nulle.
+  Aucun `unsafe` dans la crate ; celui de l'allocateur espion reste dans ce
+  seul fichier de test. `blake2` 0.11.0, déjà tirée par `argon2`, devient
+  dépendance de test directe.
+- **I-5** : `KdfPolicy` (plafonds de mémoire, de passes et de voies fixés
+  par l'appelant ; `DEFAULT` = 256 Mio, 4 passes, 4 voies) et
+  `KdfParams::from_untrusted`, qui refuse avant tout calcul des paramètres
+  lus au-delà (`CryptoError::KdfPolicy`) ; 1 Gio et 64 passes lus d'un
+  en-tête ne passent plus. `KdfParams::new` reste pour un choix local.
+- **M-3** : phrase de passe vide refusée (`CryptoError::EmptyPassphrase`).
+
 ## 0.4.0 — 2026-12-11 · « Le cadre »
 
 **Rupture des octets dérivés** : toute clé dérivée par `hkdf_sha512`

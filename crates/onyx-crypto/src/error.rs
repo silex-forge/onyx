@@ -26,6 +26,10 @@ pub enum CryptoError {
     Signature,
     /// Étiquette de domaine vide.
     EmptyDomain,
+    /// Paramètres d'Argon2id lus au-delà de la politique de l'appelant.
+    KdfPolicy,
+    /// Phrase de passe vide.
+    EmptyPassphrase,
 }
 
 impl fmt::Display for CryptoError {
@@ -39,6 +43,8 @@ impl fmt::Display for CryptoError {
             Self::InvalidKey => "clé publique refusée",
             Self::Signature => "signature refusée",
             Self::EmptyDomain => "domaine vide",
+            Self::KdfPolicy => "paramètres d'Argon2id au-delà de la politique",
+            Self::EmptyPassphrase => "phrase de passe vide",
         })
     }
 }

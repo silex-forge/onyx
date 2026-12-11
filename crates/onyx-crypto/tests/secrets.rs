@@ -43,6 +43,11 @@ fn errors_are_described_in_french() {
         (CryptoError::Length, "longueur de dérivation impossible"),
         (CryptoError::Random, "aléa indisponible"),
         (CryptoError::EmptyDomain, "domaine vide"),
+        (
+            CryptoError::KdfPolicy,
+            "paramètres d'Argon2id au-delà de la politique",
+        ),
+        (CryptoError::EmptyPassphrase, "phrase de passe vide"),
     ] {
         assert_eq!(e.to_string(), text);
     }

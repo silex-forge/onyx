@@ -6,9 +6,10 @@ système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
 ses projets portent des noms de pierres et vivent sous
 [`silex-forge`](https://github.com/silex-forge).
 
-**État : 0.4.0 — les premières corrections de la relecture adverse :
-HKDF encadrée sans ambiguïté, signatures préfixées, primitives nues
-retirées de l'interface.** Onyx est sorti, avec son historique, du dépôt du
+**État : 0.5.0 — corrections de la relecture adverse : HKDF encadrée sans
+ambiguïté, signatures préfixées, primitives nues retirées de l'interface
+(0.4.0) ; mémoire d'Argon2id effacée et paramètres lus bornés par une
+politique (0.5.0).** Onyx est sorti, avec son historique, du dépôt du
 coffre de mots de passe [Obsidienne](https://github.com/silex-forge/obsidienne),
 son premier client (0.1.0) ; 0.2.0 a ajouté les signatures et le hachage par
 blocs dont le répertoire d'applications Géode a besoin ; 0.3.0 l'a découpé en
@@ -73,7 +74,14 @@ Ce qui compense, sans remplacer un audit :
   vide tant qu'aucune implantation Rust auditée n'existe).
 - **Les comparaisons de secrets sont à temps constant** (`digest::ct_eq`).
 - **Argon2id refuse les paramètres faibles** : 64 Mio et trois passes au
-  minimum.
+  minimum ; une phrase vide est refusée.
+- **Argon2id refuse les paramètres ruineux lus d'un fichier** : des
+  paramètres lus passent par `KdfParams::from_untrusted` et une
+  `KdfPolicy` fixée par l'appelant (par défaut 256 Mio, 4 passes, 4 voies),
+  refusés avant tout calcul (depuis 0.5.0).
+- **La mémoire de travail d'Argon2id est effacée** avant d'être rendue à
+  l'allocateur ; un test à allocateur espion prouve que la clé ne s'en
+  reconstruit plus (depuis 0.5.0).
 - `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, **aucun code C** :
   ni crate `-sys`, ni `cc`, `cmake`, `bindgen` ou `pkg-config` dans l'arbre,
   vérifié par `cargo tree` pour l'hôte et pour `x86_64-unknown-none`.
@@ -87,9 +95,9 @@ Ce qui compense, sans remplacer un audit :
 - **L'audit** : voir plus haut.
 - **La qualité de l'aléa** : Onyx refuse une source qui refuse ; il ne peut
   pas reconnaître une source qui ment.
-- **Les déplacements de valeurs secrètes** : voir « effacement » plus bas.
+- **Les déplacements de valeurs secrètes** : voir la conception, §5.5.
 
-## Ce qu'il y a dedans (0.4.0)
+## Ce qu'il y a dedans (0.5.0)
 
 Chaque famille est une fonctionnalité Cargo ; **aucune n'est active par
 défaut**.

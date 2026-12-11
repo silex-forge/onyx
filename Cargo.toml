@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/silex-forge/onyx"
@@ -19,6 +19,9 @@ rust-version = "1.96"
 publish = false
 
 [workspace.dependencies]
+# `blake2` : seulement pour le test qui recalcule la clé d'Argon2id depuis
+# un bloc libéré (relecture I-1) ; c'est la version qu'`argon2` tire déjà.
+blake2 = { version = "=0.11.0", default-features = false }
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["zeroize"] }
 # Ed25519 : les versions et fonctions de Géode (`fast` : tables précalculées

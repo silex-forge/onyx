@@ -35,7 +35,8 @@ Sources de l'état d'audit : [conception,
 ## Transitives
 
 Toutes du projet RustCrypto, sous MIT OR Apache-2.0 : `aead` 0.6.1,
-`base64ct` 1.8.3, `blake2` 0.11.0 (interne à Argon2), `block-buffer` 0.12.2,
+`base64ct` 1.8.3, `blake2` 0.11.0 (interne à Argon2 ; aussi dépendance de
+test directe, pour recalculer la clé d'Argon2id depuis un bloc rendu), `block-buffer` 0.12.2,
 `cfg-if` 1.0.5, `chacha20` 0.10.2, `cipher` 0.5.2, `cmov` 0.5.4,
 `cpufeatures` 0.3.2, `crypto-common` 0.2.2, `ctutils` 0.4.9, `digest`
 0.11.3, `hmac` 0.13.0, `hybrid-array` 0.4.16, `inout` 0.2.6, `poly1305`

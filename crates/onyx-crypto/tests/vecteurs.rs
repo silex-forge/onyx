@@ -230,7 +230,47 @@ mod kdf_vectors {
 /// Argon2id et les bornes de ses paramètres.
 #[cfg(feature = "password")]
 mod password_vectors {
-    use onyx_crypto::{CryptoError, KdfParams};
+    use onyx_crypto::{CryptoError, KdfParams, KdfPolicy, argon};
+
+    /// Relecture I-5 (preuve p4b retournée) : 1 Gio × 64 passes lus d'un
+    /// fichier sont refusés avant tout calcul par la politique par défaut ;
+    /// un choix local reste possible.
+    #[test]
+    fn regression_i5_hostile_parameters_refused_before_any_work() {
+        assert!(KdfParams::new(1_048_576, 64, 1).is_ok());
+        let p = &KdfPolicy::DEFAULT;
+        for (m, t, par) in [
+            (1_048_576, 64, 1),
+            (262_145, 3, 1),
+            (65_536, 5, 1),
+            (65_536, 3, 5),
+        ] {
+            assert_eq!(
+                KdfParams::from_untrusted(m, t, par, p).err(),
+                Some(CryptoError::KdfPolicy)
+            );
+        }
+        assert_eq!(
+            KdfParams::from_untrusted(1, 3, 1, p).err(),
+            Some(CryptoError::KdfParams)
+        );
+        let ok = KdfParams::from_untrusted(262_144, 4, 4, p).unwrap();
+        assert_eq!((ok.m_kib(), ok.t(), ok.p()), (262_144, 4, 4));
+        let own = KdfPolicy::new(524_288, 8, 4).unwrap();
+        assert_eq!((own.max_m_kib(), own.max_t(), own.max_p()), (524_288, 8, 4));
+        assert!(KdfParams::from_untrusted(524_288, 8, 4, &own).is_ok());
+        assert_eq!(KdfPolicy::new(1, 3, 1).err(), Some(CryptoError::KdfParams));
+    }
+
+    /// Relecture M-3 : phrase vide refusée.
+    #[test]
+    fn regression_m3_empty_passphrase_refused() {
+        let params = KdfParams::new(65_536, 3, 1).unwrap();
+        assert_eq!(
+            argon::argon2id(&params, b"", &[0; 16]).err(),
+            Some(CryptoError::EmptyPassphrase)
+        );
+    }
 
     #[test]
     fn kdf_params_bounds() {

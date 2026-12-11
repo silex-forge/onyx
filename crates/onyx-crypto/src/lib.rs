@@ -110,7 +110,7 @@ pub mod secret;
 pub mod sign;
 
 #[cfg(feature = "password")]
-pub use argon::KdfParams;
+pub use argon::{KdfParams, KdfPolicy};
 pub use domain::Domain;
 pub use error::CryptoError;
 #[cfg(feature = "kdf")]

@@ -36,5 +36,8 @@ sha2 = { workspace = true, optional = true }
 subtle = { workspace = true, optional = true }
 zeroize.workspace = true
 
+[dev-dependencies]
+blake2.workspace = true
+
 [lints]
 workspace = true
