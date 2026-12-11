@@ -24,6 +24,8 @@ use obsidienne_crypto::{Key32, SecretBytes, hkdf_sha512};
 
 /// Motif reconnaissable : 32 octets qu'aucun autre bloc ne contient.
 const MARK: u8 = 0xa7;
+/// Motif textuel (UTF-8 valide) pour les métadonnées.
+const TEXT_MARK: &[u8; 32] = b"MARQUE-DE-TEST-A-EFFACER-0123456";
 
 /// Allocateur qui, pendant une mesure, compte les blocs libérés contenant
 /// encore 32 octets du motif.
@@ -42,7 +44,10 @@ unsafe impl GlobalAlloc for Watch {
         if WATCHING.load(Ordering::SeqCst) {
             // SAFETY : le bloc est encore à nous jusqu'au `dealloc` système.
             let block = unsafe { std::slice::from_raw_parts(ptr, layout.size()) };
-            if block.windows(32).any(|w| w.iter().all(|b| *b == MARK)) {
+            if block
+                .windows(32)
+                .any(|w| w.iter().all(|b| *b == MARK) || w == TEXT_MARK)
+            {
                 DIRTY.fetch_add(1, Ordering::SeqCst);
             }
         }
@@ -76,6 +81,17 @@ fn secret_efface_a_la_liberation() {
     );
     assert_eq!(
         dirty_frees(|| drop(black_box(SecretBytes::copy_of(&[MARK; 100])))),
+        0
+    );
+}
+
+#[test]
+fn texte_efface_a_la_liberation() {
+    let mark = core::str::from_utf8(TEXT_MARK).unwrap();
+    // Témoin : une `String` ordinaire laisse le motif.
+    assert_eq!(dirty_frees(|| drop(black_box(String::from(mark)))), 1);
+    assert_eq!(
+        dirty_frees(|| drop(black_box(obsidienne_format::Text::new(mark).unwrap()))),
         0
     );
 }
