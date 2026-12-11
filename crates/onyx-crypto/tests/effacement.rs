@@ -15,10 +15,11 @@
 #![cfg(not(miri))]
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::hint::black_box;
 use std::mem::MaybeUninit;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use onyx_crypto::{Domain, Key32, SecretBytes, hkdf_sha512};
 
@@ -31,7 +32,10 @@ const TEXT_MARK: &[u8; 32] = b"MARQUE-DE-TEST-A-EFFACER-0123456";
 /// encore 32 octets du motif.
 struct Watch;
 
-static WATCHING: AtomicBool = AtomicBool::new(false);
+// Seul le fil qui mesure regarde : les autres tests tournent en parallèle.
+thread_local! {
+    static WATCHING: Cell<bool> = const { Cell::new(false) };
+}
 static DIRTY: AtomicUsize = AtomicUsize::new(0);
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -41,7 +45,7 @@ unsafe impl GlobalAlloc for Watch {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if WATCHING.load(Ordering::SeqCst) {
+        if WATCHING.with(Cell::get) {
             // SAFETY : le bloc est encore à nous jusqu'au `dealloc` système.
             let block = unsafe { std::slice::from_raw_parts(ptr, layout.size()) };
             if block
@@ -61,9 +65,9 @@ static ALLOCATOR: Watch = Watch;
 fn dirty_frees(work: impl FnOnce()) -> usize {
     let _guard = SERIAL.lock().unwrap();
     DIRTY.store(0, Ordering::SeqCst);
-    WATCHING.store(true, Ordering::SeqCst);
+    WATCHING.with(|w| w.set(true));
     work();
-    WATCHING.store(false, Ordering::SeqCst);
+    WATCHING.with(|w| w.set(false));
     DIRTY.load(Ordering::SeqCst)
 }
 
