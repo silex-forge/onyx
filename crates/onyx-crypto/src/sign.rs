@@ -28,6 +28,7 @@
 //! let copie = k.clone();
 //! ```
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
 use curve25519_dalek::edwards::CompressedEdwardsY;
@@ -127,17 +128,26 @@ impl Signature {
     }
 }
 
-/// Clé secrète de signature, effacée à la libération (`zeroize` dans
-/// `ed25519-dalek`), ni `Clone` ni `Copy`.
-pub struct SigningKey(ed25519_dalek::SigningKey);
+/// Clé secrète de signature, rangée sur le tas dès sa création (la
+/// déplacer ne copie qu'un pointeur), effacée à la libération (`zeroize`
+/// dans `ed25519-dalek`), ni `Clone` ni `Copy`.
+pub struct SigningKey(Box<ed25519_dalek::SigningKey>);
 
 impl SigningKey {
     /// Clé de cette graine de 32 octets (la clé secrète de la RFC 8032).
     #[must_use]
     pub fn from_seed(seed: &Key32) -> Self {
-        let key = Self(ed25519_dalek::SigningKey::from_bytes(seed.expose()));
+        let key = Self::boxed(seed);
         scrub_stack();
         key
+    }
+
+    /// Construction dans un cadre que [`scrub_stack`] réécrit.
+    #[inline(never)]
+    fn boxed(seed: &Key32) -> Self {
+        Self(Box::new(ed25519_dalek::SigningKey::from_bytes(
+            seed.expose(),
+        )))
     }
 
     /// Clé tirée de `rng` (avec la fonctionnalité `random`).
@@ -166,10 +176,17 @@ impl SigningKey {
     }
 
     fn sign_raw(&self, message: &[u8]) -> Signature {
-        use ed25519_dalek::Signer as _;
-        let signature = Signature::from_ed25519(self.0.sign(message).to_bytes());
+        let signature = Signature::from_ed25519(self.signature_bytes(message));
         scrub_stack();
         signature
+    }
+
+    /// Signature dans un cadre que [`scrub_stack`] réécrit (clé étendue,
+    /// nonce et scalaire secrets).
+    #[inline(never)]
+    fn signature_bytes(&self, message: &[u8]) -> [u8; ED25519_SIGNATURE_LEN] {
+        use ed25519_dalek::Signer as _;
+        self.0.sign(message).to_bytes()
     }
 }
 

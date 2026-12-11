@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Porte de qualité d'Onyx : documents, format, lints, tests, documentation,
 # chaque combinaison de fonctionnalités (familles seules, toutes, celles des
-# clients), construction sans `std` et garde du plantage de rustc, absence
-# de code C, fuzzing court, Miri. Chaque étape vérifie ce qui existe. Construction
+# clients), effacement mesuré en profil optimisé et mutants d'effacement,
+# construction sans `std` et garde du plantage de rustc, absence de code C,
+# fuzzing court, Miri. Chaque étape vérifie ce qui existe. Construction
 # reproductible : Cargo.lock versionné, toute commande en `--locked`.
 # Usage : ./check.sh                    (tout)
 #         ./check.sh --no-miri          (sans Miri, pour itérer vite)
@@ -12,7 +13,8 @@
 # Miri, 2 processus à la fois (MIRI_JOBS), chaque test plafonné à
 # MIRI_TEST_SECONDS secondes (600 par défaut) ; fuzzing, FUZZ_SECONDS
 # secondes par cible (20 par défaut, 0 pour sauter), FUZZ_JOBS cibles à la
-# fois (2 par défaut).
+# fois (2 par défaut) ; MUTANTS_EFFACEMENT=0 saute les mutants
+# d'effacement (une vingtaine de compilations).
 # Sur une machine partagée, lancer dans un cgroup à mémoire plafonnée
 # (cœurs réservés, sans swap) : un défaut d'allocation tue alors ce seul
 # processus. Le fuzzing tourne en plus sous `ulimit -v` (FUZZ_MEMORY_KIB,
@@ -56,6 +58,18 @@ if [[ "$MODE" != "--miri-only" ]]; then
 
     step "cargo test"
     cargo test --locked --workspace --all-features
+
+    # Effacement mesuré aussi dans le profil que livrent les clients
+    # (relecture I-3) ; puis les mutants qui retirent un balayage ou un
+    # effacement, que `cargo mutants` n'engendre pas (relecture M-9).
+    step "effacement en profil optimisé (cargo test --release)"
+    cargo test --locked --release -p onyx-crypto --all-features \
+        --test effacement --test argon_memoire -- --test-threads=1
+
+    if [[ "${MUTANTS_EFFACEMENT:-1}" != "0" ]]; then
+        step "mutants d'effacement (scripts/mutants-effacement.py)"
+        python3 -I scripts/mutants-effacement.py
+    fi
 
     step "cargo doc (avertissements refusés)"
     RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps --quiet

@@ -6,10 +6,11 @@ système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
 ses projets portent des noms de pierres et vivent sous
 [`silex-forge`](https://github.com/silex-forge).
 
-**État : 0.6.0 — corrections de la relecture adverse : HKDF encadrée sans
+**État : 0.7.0 — corrections de la relecture adverse : HKDF encadrée sans
 ambiguïté, signatures préfixées, primitives nues retirées de l'interface
 (0.4.0) ; mémoire d'Argon2id effacée et paramètres lus bornés par une
-politique (0.5.0) ; tests de santé de l'aléa (0.6.0).** Onyx est sorti, avec son historique, du dépôt du
+politique (0.5.0) ; tests de santé de l'aléa (0.6.0) ; secrets sur le tas
+et pile morte mesurée vide dans les deux profils (0.7.0).** Onyx est sorti, avec son historique, du dépôt du
 coffre de mots de passe [Obsidienne](https://github.com/silex-forge/obsidienne),
 son premier client (0.1.0) ; 0.2.0 a ajouté les signatures et le hachage par
 blocs dont le répertoire d'applications Géode a besoin ; 0.3.0 l'a découpé en
@@ -60,10 +61,23 @@ Ce qui compense, sans remplacer un audit :
   que dans la construction de test d'Onyx, pour rejouer les vecteurs
   publics ; un test de compilation prouve qu'un client ne peut pas les
   nommer (depuis 0.4.0).
-- **Les clés s'effacent et ne s'impriment pas** : `Key32` et `SecretBytes`
-  sont effacées à la libération, ne sont ni `Clone` ni `Copy`, et leur
-  `Debug` ne montre que leur forme. La pile morte des dérivations est
-  réécrite, et un test mesure qu'il n'y reste aucune copie.
+- **Les clés s'effacent et ne s'impriment pas** : `Key32`, `SigningKey` et
+  `SecretBytes` vivent sur le tas dès leur création (les déplacer ne copie
+  qu'un pointeur), sont effacées à la libération sur toute leur capacité,
+  ne sont ni `Clone` ni `Copy`, et leur `Debug` ne montre que leur forme.
+- **La pile morte est réécrite, et c'est mesuré dans les deux profils** :
+  chaque opération qui touche un secret travaille dans un cadre que
+  `scrub_stack` réécrit ensuite. `tests/effacement.rs` lit 64 Kio de pile
+  morte après `hkdf_sha512`, `seal`, `open`, `argon2id`, `Key32::random`,
+  `SigningKey::random` et `sign`, chacune seule, et n'y trouve ni la
+  sortie, ni l'IKM, ni le PRK, ni la clé, ni le clair, ni la graine, ni le
+  préfixe ou le scalaire de signature, ni le nonce `r`, en profil de test
+  comme en profil optimisé (`--release`), sur la machine de mesure
+  (x86_64) ; des témoins montrent que les crates nues en laissent (sortie
+  de HKDF, nonce `r` d'Ed25519, clé et clair de l'AEAD sans optimisation).
+  Des onze mutants qui retirent un balayage ou un effacement, neuf sont
+  tués et deux sont équivalents, dits tels (`scripts/mutants-effacement.py`, depuis
+  0.7.0).
 - **L'aléa refuse sans entropie et refuse le manifestement faible** : toute
   fonction qui tire de l'aléa rend une erreur si la source fournie par
   l'appelant refuse, et les tests de santé de `rng::fill_checked` refusent
@@ -101,9 +115,19 @@ Ce qui compense, sans remplacer un audit :
   d'apparence aléatoire, ne se reconnaît pas : ses tirages sont les mêmes
   que ceux de son jumeau et passent tout test local. Un test l'écrit ;
   c'est à la source de Silex de ne jamais être dupliquée.
-- **Les déplacements de valeurs secrètes** : voir la conception, §5.5.
+- **L'effacement au-delà de ce qui est mesuré** : les registres, les zones
+  de sauvegarde du processeur, les pages copiées par le système, une autre
+  architecture, un autre compilateur ou d'autres options ne sont pas
+  mesurés ; la mesure dit l'absence de copie sur une machine et une
+  chaîne, pas une propriété du langage. Les tableaux que le client passe
+  par valeur (`Key32::from_bytes`) et ses propres variables sont à lui
+  (conception, §5.5).
+- **Le type d'une clé ne dit pas son usage** : une même `Key32` sert de clé
+  d'AEAD, de graine Ed25519 ou de sortie de dérivation ; c'est la
+  séparation de domaine à la dérivation, pas le type, qui sépare les
+  usages.
 
-## Ce qu'il y a dedans (0.6.0)
+## Ce qu'il y a dedans (0.7.0)
 
 Chaque famille est une fonctionnalité Cargo ; **aucune n'est active par
 défaut**.

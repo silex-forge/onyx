@@ -100,8 +100,8 @@ Elles disparaîtront quand de vrais usages, TLS en tête, les remplaceront.
 | I4 | Deux appels qui diffèrent par le domaine, un morceau de contexte ou d'IKM, ou le découpage, donnent deux entrées HKDF différentes | chaque morceau précédé de sa longueur (N8) | `regression_i2_*`, `hkdf_sha512_is_framed_hkdf`, `domain_and_context_are_framed_apart`, `croisement`, cible `hkdf_parts` (référence encadrée écrite autrement) |
 | I5 | Sans entropie, pas de valeur ; un tirage manifestement faible est refusé | chaque tirage propage le refus de la source et passe les tests de santé de `fill_checked` (5.6) | `nonce_refused_without_entropy`, `tests/alea.rs` (`regression_i6_*`) |
 | I6 | Une clé ne se copie pas et ne s'imprime pas | ni `Clone`, ni `Copy`, `Debug` réduit à la forme | `compile_fail` (E0599) dans `secret`, `debug_shows_only_the_shape` |
-| I7 | Une clé libérée est effacée | `Drop` par `zeroize` | `secret_efface_a_la_liberation` (allocateur qui lit les blocs libérés) |
-| I8 | La pile morte ne garde pas la clé dérivée | dérivation écrite en place, puis `scrub_stack` | `pile_morte_apres_hkdf` (témoin : la crate nue en laisse) |
+| I7 | Une clé libérée est effacée, sur toute sa capacité | `Drop` par `zeroize` ; `Key32` et `SigningKey` sur le tas dès leur création | `secret_efface_a_la_liberation`, `secret_efface_sur_toute_sa_capacite` (allocateur qui lit les blocs libérés), `argon_memoire` |
+| I8 | La pile morte ne garde aucun secret d'une opération d'Onyx, en profil de test comme optimisé, sur la machine de mesure | tout ce qui touche un secret dans un cadre `#[inline(never)]`, puis `scrub_stack` ; secrets rangés sur le tas | `effacement::pile::*` dans les deux profils (`check.sh`), `scripts/mutants-effacement.py` | `pile_morte_apres_hkdf` (témoin : la crate nue en laisse) |
 | I9 | Un chiffré modifié n'est jamais ouvert | étiquette vérifiée avant de rendre le clair | `xchacha_refuses_any_changed_byte`, cible `aead_open` |
 | I10 | Argon2id ne tourne jamais sous ses planchers | `KdfParams` validé à la construction | `kdf_params_bounds`, cible `kdf_params` |
 | I11 | Comparaison de secrets à temps constant | `subtle` | `ct_eq_is_equality`, cible `ct_eq` |
@@ -124,7 +124,10 @@ chiffré, paramètres faibles, oubli de vérifier un résultat.
 plutôt que des tableaux d'octets ; `#[must_use]` ; tout refus est une
 `Result` que l'on ne peut pas ignorer sans le voir.
 *Limite* : `Key32::from_bytes` et `SecretBytes::copy_of` acceptent tout
-octet ; la provenance d'une clé reste à l'appelant.
+octet ; la provenance d'une clé reste à l'appelant. Une même `Key32` sert de
+clé d'AEAD, de graine Ed25519 et de sortie de dérivation (relecture M-4) :
+le type ne distingue pas les usages, la séparation de domaine à la
+dérivation les distingue.
 
 ### 5.2 Réutilisation de nonce
 
@@ -183,19 +186,47 @@ un client qui veut moins fixe sa propre `KdfPolicy`.
 
 *Menace* : une clé lue après sa libération (bloc rendu à l'allocateur, pile
 morte, vidage mémoire).
-*Défense* : I7 et I8. La crate `hkdf` laisse une copie du dernier bloc de
-sortie dans ses cadres de pile morts (ticket RustCrypto/KDFs#215, [S3]) ;
-mesuré : cinq copies sans Onyx, aucune avec. `scrub_stack` réécrit 16 Kio
-sous le cadre appelant, plus que la profondeur cumulée mesurée de `hkdf`,
-`hmac`, `sha2` et `chacha20poly1305`.
+*Défense* : I7 et I8, depuis 0.7.0 (relectures I-3, M-5, M-8, M-9) :
+
+- **Secrets sur le tas dès leur création** : `Key32` est une `Box<[u8; 32]>`
+  et `SigningKey` une `Box` de la clé d'`ed25519-dalek` ; un déplacement ne
+  copie qu'un pointeur. En 0.6.0, rendre une `Key32` par valeur laissait une
+  copie de la clé dans le cadre d'Onyx ou de l'appelant immédiat, hors de
+  portée du balayage (une en profil optimisé après `hkdf_sha512`,
+  `argon2id`, `SigningKey::random` ; une en profil de test après `seal`).
+- **Un cadre pour le secret, un balayage après** : chaque opération publique
+  (`hkdf_sha512`, `seal`, `open`, `argon2id`, `fill_checked`,
+  `SigningKey::from_seed`, `sign`) délègue tout ce qui touche un secret à une
+  fonction `#[inline(never)]`, puis appelle `scrub_stack`, qui réécrit 16 Kio
+  sous son appelant, donc le cadre de cette fonction et tous ceux qu'elle a
+  appelés. `seal` efface en outre le clair copié si le chiffrement échoue.
+- **Mesure** : `tests/effacement.rs` lit 64 Kio de pile morte après chaque
+  opération seule (une opération suivante balaierait les restes de la
+  précédente) et y cherche 16 octets de chaque secret : sortie, IKM et PRK
+  de HKDF ; clé et clair de l'AEAD ; sortie et phrase d'Argon2id ; clé tirée ;
+  graine, préfixe, scalaire et nonce `r` de la signature. Zéro copie dans
+  les deux profils. Témoins : la crate `hkdf` nue laisse 5 copies de sa
+  sortie (4 en optimisé ; RustCrypto/KDFs#215, [S3]), `ed25519-dalek` nue
+  laisse 2 copies du nonce `r`, `chacha20poly1305` nue laisse la clé et le
+  clair en profil de test (rien en optimisé).
+- **Mutants** : `scripts/mutants-effacement.py`, dans `check.sh`, retire
+  tour à tour chaque balayage et chaque effacement : neuf sont tués dans un
+  profil au moins ; deux sont équivalents. L'effacement du PRK (mutant M22
+  du relecteur) est masqué par le balayage de `hkdf_sha512` (mesuré : sans
+  les deux, 2 à 3 copies du PRK ; sans l'effacement seul, aucune) ; le
+  balayage de `fill_checked` ne trouve rien à réécrire, ses tampons étant
+  effacés par lui-même. `SCRUB_BYTES` (16 Kio) dépasse la profondeur
+  mesurée des primitives.
+
 La mémoire de travail d'Argon2id (jusqu'à 1 Gio) est allouée par Onyx
 (`Vec<Block>`), passée à `argon2` par `hash_password_into_with_memory` et
 remise à zéro par `zeroize` avant d'être rendue, y compris sur erreur ;
 `argon2` 0.6.0 la rendait telle quelle, et son dernier bloc suffisait à
 recalculer la clé (relecture I-1, preuve reprise dans
 `tests/argon_memoire.rs`, hors Miri : allocateur espion du système réel).
-*Limite* : registres, pages déjà copiées par le système, vidages sur
-panne : c'est au système (Basalte, services marqués secrets) de les tenir.
+*Limite* : la mesure vaut pour une machine (x86_64), une chaîne et des
+options ; registres, zones de sauvegarde du processeur, pages déjà copiées
+par le système, vidages sur panne : c'est au système (Basalte, services marqués secrets) de les tenir.
 Sous Miri, la zone balayée n'est que de 256 octets (même code, pile
 interprétée).
 

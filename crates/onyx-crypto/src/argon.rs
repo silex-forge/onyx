@@ -228,7 +228,7 @@ pub fn argon2id(
     if passphrase.is_empty() {
         return Err(CryptoError::EmptyPassphrase);
     }
-    let mut key = Key32::from_bytes([0; 32]);
+    let mut key = Key32::zeroed();
     let result = run(
         params.m_kib,
         params.t,

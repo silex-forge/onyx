@@ -41,6 +41,7 @@ use chacha20poly1305::ChaCha20Poly1305;
 use chacha20poly1305::aead::AeadInOut;
 use chacha20poly1305::{KeyInit, Tag, XChaCha20Poly1305, XNonce};
 use core::fmt;
+use zeroize::Zeroize;
 
 use crate::{CryptoError, Key32, RandomSource, SecretBytes, scrub_stack};
 
@@ -90,12 +91,47 @@ fn cipher(key: &Key32) -> XChaCha20Poly1305 {
 pub fn seal(key: &Key32, nonce: Nonce, aad: &[u8], plain: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let mut out = Vec::with_capacity(plain.len().saturating_add(TAG_LEN));
     out.extend_from_slice(plain);
-    let tag =
-        cipher(key).encrypt_inout_detached(&XNonce::from(nonce.0), aad, out.as_mut_slice().into());
+    let tag = seal_in_place(key, &nonce.0, aad, &mut out);
     scrub_stack();
-    let tag = tag.map_err(|_| CryptoError::Length)?;
-    out.extend_from_slice(&tag);
-    Ok(out)
+    match tag {
+        Ok(tag) => {
+            out.extend_from_slice(&tag);
+            Ok(out)
+        }
+        Err(e) => {
+            // Le clair copié ne repart pas tel quel à l'allocateur.
+            out.zeroize();
+            Err(e)
+        }
+    }
+}
+
+/// Tout ce qui touche la clé, dans un cadre que [`scrub_stack`] réécrit.
+#[inline(never)]
+fn seal_in_place(
+    key: &Key32,
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    buf: &mut [u8],
+) -> Result<[u8; TAG_LEN], CryptoError> {
+    cipher(key)
+        .encrypt_inout_detached(&XNonce::from(*nonce), aad, buf.into())
+        .map(Into::into)
+        .map_err(|_| CryptoError::Length)
+}
+
+/// Tout ce qui touche la clé, dans un cadre que [`scrub_stack`] réécrit.
+#[inline(never)]
+fn open_in_place(
+    key: &Key32,
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    buf: &mut [u8],
+    tag: &Tag,
+) -> Result<(), CryptoError> {
+    cipher(key)
+        .decrypt_inout_detached(&XNonce::from(*nonce), aad, buf.into(), tag)
+        .map_err(|_| CryptoError::Authentication)
 }
 
 /// Déchiffre `sealed` (`chiffré ‖ étiquette`) ; l'étiquette est vérifiée
@@ -117,14 +153,9 @@ pub fn open(
     let (body, tag) = sealed.split_at(split);
     let tag = Tag::try_from(tag).map_err(|_| CryptoError::Authentication)?;
     let mut plain = SecretBytes::copy_of(body);
-    let result = cipher(key).decrypt_inout_detached(
-        &XNonce::from(*nonce),
-        aad,
-        plain.expose_mut().into(),
-        &tag,
-    );
+    let result = open_in_place(key, nonce, aad, plain.expose_mut(), &tag);
     scrub_stack();
-    result.map_err(|_| CryptoError::Authentication)?;
+    result?;
     Ok(plain)
 }
 

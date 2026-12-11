@@ -1,5 +1,45 @@
 # Journal des versions d'Onyx
 
+## 0.7.0 — 2026-12-11 · « La pile morte »
+
+Suite des corrections de la relecture adverse `onyx-review-1` :
+l'effacement. Les octets dérivés ne changent pas ; `Key32` et `SigningKey`
+vivent désormais sur le tas (une allocation de 32 octets par clé).
+
+- **I-3** : la promesse « aucune copie sur la pile morte » était fausse en
+  profil optimisé (le relecteur : une copie de la sortie de HKDF, de la
+  graine Ed25519, de la sortie d'Argon2id, de la clé tirée). Rouge
+  reproduit sur 0.6.0 dans les deux profils (`--release` : HKDF, Argon2id,
+  signature ; test : clé de l'AEAD), puis corrigé : chaque opération
+  publique délègue tout ce qui touche un secret à une fonction
+  `#[inline(never)]` puis balaie la pile, et les secrets sont rangés sur le
+  tas dès leur création. `tests/effacement.rs` mesure désormais, en profil
+  de test **et** optimisé (`check.sh`), chaque opération seule : zéro copie
+  de la sortie, de l'IKM ou du PRK de HKDF, de la clé ou du clair de
+  l'AEAD, de la sortie ou de la phrase d'Argon2id, de la clé tirée, de la
+  graine, du préfixe, du scalaire ou du nonce `r` de la signature ; témoins
+  des crates nues (HKDF, nonce `r` d'Ed25519). README réécrit : ce qui est
+  mesuré, dans quel profil, sur quelle machine, et ce qui ne peut pas
+  l'être (registres, zones de sauvegarde, autre architecture ou chaîne).
+- **M-5** : déplacer une `Key32` ou une `SigningKey` ne copie plus qu'un
+  pointeur ; `Key32::from_bytes` dit que le tableau passé appartient à
+  l'appelant.
+- **M-8** : IKM, PRK, préfixe, scalaire et nonce de signature cherchés,
+  plus seulement la sortie.
+- **M-9** : `scripts/mutants-effacement.py`, dans `check.sh`, retire tour à
+  tour onze balayages ou effacements : neuf tués dans un profil au moins
+  (dont M12 `seal`, M19 `argon2id`, M28 `sign`, M27 capacité de
+  `SecretBytes`, tous survivants en 0.2.0), deux équivalents et dits tels
+  (M22 effacement du PRK, masqué par le balayage, mesure à l'appui ;
+  balayage de `fill_checked`). M29 (`ct_eq` remplacé par `==`) reste
+  indécelable par un test fonctionnel : le temps constant est lu, pas
+  mesuré (conception §5.7). Les phrases « aucun survivant » des versions
+  précédentes sont rectifiées.
+- **M-4** : le README ne promet plus des « types distincts » par usage :
+  une même `Key32` sert à l'AEAD, à la signature et à la dérivation.
+- `seal` efface le clair copié si le chiffrement échoue (défaut trouvé en
+  écrivant ces tests : le tampon repartait tel quel à l'allocateur).
+
 ## 0.6.0 — 2026-12-11 · « La source qui ment »
 
 Suite des corrections de la relecture adverse `onyx-review-1` : l'aléa.
@@ -169,9 +209,11 @@ corrections de la relecture adverse `onyx-review-1` (sur 0.2.0).
   de FIPS 180-4), effacement de la clé de signature ; trois cibles de
   fuzzing de plus (`ed25519_verify`, `ed25519_key` contre un prédicat écrit
   autrement, `sha256_stream`), 20 s chacune sans défaut ; mutations :
-  89 mutants, 47 tués, 42 non viables, aucun survivant (deux accesseurs
-  `is_hybrid`, toujours faux tant que la moitié post-quantique est vide,
-  étaient des mutants équivalents : retirés).
+  89 mutants, 47 tués, 42 non viables, aucun survivant parmi ce
+  qu'engendre `cargo mutants` (deux accesseurs `is_hybrid`, toujours faux
+  tant que la moitié post-quantique est vide, étaient des mutants
+  équivalents : retirés). *Rectifié en 0.7.0* : `cargo mutants` ne retire ni
+  balayage ni effacement, et la relecture adverse en a fait vivre cinq.
 - Conception (interface, invariants I12 à I16, menaces des signatures,
   décisions N3 à N5), feuille de route (§1 fait), dépendances (nouvelles
   crates, état d'audit, avis RustSec) et README à jour.
@@ -203,7 +245,9 @@ corrections de la relecture adverse `onyx-review-1` (sur 0.2.0).
 - Banc `onyx-fuzz` : fuzzing maison déterministe à quatre cibles à
   propriétés fortes (`aead_open`, `hkdf_parts`, `kdf_params`, `ct_eq`),
   rejouables par graine ; configuration de `cargo mutants` : 62 mutants
-  d'`onyx-crypto`, 33 tués, 29 non viables, aucun survivant. Miri vert sur
+  d'`onyx-crypto`, 33 tués, 29 non viables, aucun survivant parmi ce
+  qu'engendre `cargo mutants` (*rectifié en 0.7.0* : ni balayage ni
+  effacement retiré). Miri vert sur
   tous les tests d'`onyx-crypto` (la vérification croisée y tourne sans
   fuite : les étiquettes vivent dans un statique).
 - `check.sh` : documents, fmt, clippy, tests, doc, construction `no_std`,

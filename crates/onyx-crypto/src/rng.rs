@@ -56,12 +56,21 @@ const PAIRED_CHUNKS: usize = 8;
 /// et quelques comparaisons. Un tirage de moins de 16 octets est fait sur 16
 /// octets puis tronqué. En cas de refus, `out` est remis à zéro.
 ///
+/// La pile des tests de santé est balayée ([`crate::scrub_stack`]).
+///
 /// # Errors
 /// [`CryptoError::Random`] si la source refuse ou si un test échoue.
 pub fn fill_checked(rng: &mut dyn RandomSource, out: &mut [u8]) -> Result<(), CryptoError> {
+    let result = checked(rng, out);
+    crate::scrub_stack();
+    result
+}
+
+#[inline(never)]
+fn checked(rng: &mut dyn RandomSource, out: &mut [u8]) -> Result<(), CryptoError> {
     if out.len() < PROBE {
         let mut wide = [0u8; PROBE];
-        let result = fill_checked(rng, &mut wide);
+        let result = checked(rng, &mut wide);
         match (result, wide.get(..out.len())) {
             (Ok(()), Some(head)) => out.copy_from_slice(head),
             _ => out.zeroize(),

@@ -38,6 +38,8 @@ zeroize.workspace = true
 
 [dev-dependencies]
 blake2.workspace = true
+sha2.workspace = true
+hkdf.workspace = true
 
 [lints]
 workspace = true

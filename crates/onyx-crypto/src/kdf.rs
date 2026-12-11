@@ -108,7 +108,7 @@ pub fn hkdf_sha512(
     ikm: &[&[u8]],
     context: &[&[u8]],
 ) -> Result<Key32, CryptoError> {
-    let mut key = Key32::from_bytes([0; 32]);
+    let mut key = Key32::zeroed();
     let result = framed(domain.label(), salt, ikm, context, key.bytes_mut());
     scrub_stack();
     result.map(|()| key)

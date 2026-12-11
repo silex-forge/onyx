@@ -3,10 +3,16 @@
 //! pile après une primitive ([`scrub_stack`]).
 //!
 //! Les primitives (`hkdf`, `chacha20poly1305`, `argon2`, `ed25519-dalek`)
-//! laissent dans leurs cadres de pile morts des copies de clé (états HMAC,
-//! tableaux temporaires ; ticket RustCrypto/KDFs#215 pour `hkdf`). Chaque
-//! enveloppe d'Onyx appelle [`scrub_stack`] juste après la primitive.
+//! laissent dans leurs cadres de pile morts des copies de secrets (états
+//! HMAC, tableaux temporaires, nonce de signature ; ticket
+//! RustCrypto/KDFs#215 pour `hkdf`). Chaque opération d'Onyx fait tout ce qui
+//! touche un secret dans une fonction `#[inline(never)]`, puis appelle
+//! [`scrub_stack`], qui réécrit les cadres de cette fonction et de tout ce
+//! qu'elle a appelé. Les secrets de taille fixe vivent sur le tas dès leur
+//! création : un déplacement ne copie qu'un pointeur. Ce qui est mesuré, et
+//! ce qui ne l'est pas : conception, §5.5.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
 use zeroize::Zeroize;
@@ -14,20 +20,29 @@ use zeroize::Zeroize;
 #[cfg(feature = "random")]
 use crate::{CryptoError, RandomSource};
 
-/// Clé de 32 octets. Ni `Clone` ni `Copy` :
+/// Clé de 32 octets, **rangée sur le tas dès sa création** : déplacer une
+/// `Key32` ne copie qu'un pointeur, jamais la clé (relecture M-5), et ses
+/// octets sont effacés à la libération. Ni `Clone` ni `Copy` :
 ///
 /// ```compile_fail,E0599
 /// let k = onyx_crypto::Key32::from_bytes([0; 32]);
 /// let copie = k.clone();
 /// ```
-pub struct Key32([u8; 32]);
+pub struct Key32(Box<[u8; 32]>);
 
 impl Key32 {
-    /// Clé de ces octets (le tableau passé est copié : à l'appelant
-    /// d'effacer le sien s'il le garde).
+    /// Clé de ces octets. Le tableau passé par valeur est une copie qui
+    /// appartient à l'appelant : à lui de l'effacer s'il le garde, et de
+    /// savoir que ses propres déplacements de tableaux laissent des copies.
     #[must_use]
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
+        Self(Box::new(bytes))
+    }
+
+    /// Clé nulle, sur le tas, que l'on remplit ensuite en place.
+    #[cfg(any(feature = "kdf", feature = "password", feature = "random"))]
+    pub(crate) fn zeroed() -> Self {
+        Self(Box::new([0; 32]))
     }
 
     /// Clé tirée de `rng`.
@@ -37,8 +52,8 @@ impl Key32 {
     /// ([`crate::rng::fill_checked`]).
     #[cfg(feature = "random")]
     pub fn random(rng: &mut dyn RandomSource) -> Result<Self, CryptoError> {
-        let mut key = Self([0; 32]);
-        crate::rng::fill_checked(rng, &mut key.0)?;
+        let mut key = Self::zeroed();
+        crate::rng::fill_checked(rng, key.0.as_mut_slice())?;
         Ok(key)
     }
 
@@ -58,7 +73,8 @@ impl Key32 {
 
 impl Drop for Key32 {
     fn drop(&mut self) {
-        self.0.zeroize();
+        let bytes: &mut [u8; 32] = &mut self.0;
+        bytes.zeroize();
     }
 }
 
@@ -123,8 +139,8 @@ impl fmt::Debug for SecretBytes {
 }
 
 /// Taille de la zone de pile réécrite par [`scrub_stack`] : plus que la
-/// profondeur cumulée des cadres de `hkdf`, `hmac`, `sha2` et
-/// `chacha20poly1305` mesurée sur l'hôte (test `effacement`).
+/// profondeur cumulée des cadres des primitives mesurée sur l'hôte (test
+/// `effacement`, dans les deux profils).
 #[cfg(not(miri))]
 pub const SCRUB_BYTES: usize = 16 * 1024;
 /// Sous Miri, la pile n'a pas de cadres morts à relire (Miri ne
