@@ -264,7 +264,8 @@ mod random {
     use onyx_crypto::sign::SigningKey;
     use onyx_crypto::{CryptoError, RandomError, RandomSource};
 
-    /// Source qui rend des octets fixés, puis refuse.
+    /// Source qui rend des octets fixés, puis refuse (la sonde des tests de
+    /// santé compte : elle est fournie par l'appelant du test).
     struct Fixed(Vec<u8>);
 
     impl RandomSource for Fixed {
@@ -282,7 +283,7 @@ mod random {
     #[test]
     fn random_key_comes_from_the_source_and_refuses_without_entropy() {
         let seed: [u8; 32] = unhex(RFC8032[0].0);
-        let key = SigningKey::random(&mut Fixed(seed.to_vec())).unwrap();
+        let key = SigningKey::random(&mut Fixed([&seed[..], &[0xa5; 16]].concat())).unwrap();
         assert_eq!(key.public_key(), rfc_key(0).public_key());
         assert_eq!(
             SigningKey::random(&mut Fixed(vec![0; 31])).err(),

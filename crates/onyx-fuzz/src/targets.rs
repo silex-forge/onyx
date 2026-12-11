@@ -51,15 +51,22 @@ pub const TARGETS: &[(&str, Target)] = &[
     ("sha256_stream", sha256_stream),
 ];
 
-/// Source d'aléa qui rend exactement ces octets (vecteurs de test).
-struct Exact<'a>(&'a [u8]);
+/// Source d'aléa qui rend exactement ces octets au premier tirage, puis un
+/// motif fixe pour la sonde des tests de santé d'Onyx (vecteurs de test).
+struct Exact<'a>(Option<&'a [u8]>);
 
 impl RandomSource for Exact<'_> {
     fn fill(&mut self, out: &mut [u8]) -> Result<(), RandomError> {
-        if self.0.len() != out.len() {
+        let Some(bytes) = self.0.take() else {
+            for (i, b) in out.iter_mut().enumerate() {
+                *b = u8::try_from(i % 256).unwrap_or(0).wrapping_mul(0x3d) ^ 0xa5;
+            }
+            return Ok(());
+        };
+        if bytes.len() != out.len() {
             return Err(RandomError);
         }
-        out.copy_from_slice(self.0);
+        out.copy_from_slice(bytes);
         Ok(())
     }
 }
@@ -81,7 +88,12 @@ fn aead_open(rng: &mut Rng) -> Result<Verdict, String> {
     let aad = rng.bytes(aad_len);
     let plain_len = if rng.one_in(8) { 0 } else { rng.index(512) };
     let plain = rng.bytes(plain_len);
-    let n = aead::Nonce::random(&mut Exact(&nonce)).map_err(|e| format!("nonce : {e:?}"))?;
+    let n = match aead::Nonce::random(&mut Exact(Some(&nonce))) {
+        Ok(n) => n,
+        // Nonce refusé par les tests de santé (morceau nul ou répété).
+        Err(CryptoError::Random) => return Ok(Verdict::Refused("Random".into())),
+        Err(e) => return Err(format!("nonce : {e:?}")),
+    };
     let sealed = aead::seal(&Key32::from_bytes(key), n, &aad, &plain)
         .map_err(|e| format!("seal : {e:?}"))?;
     if sealed.len() != plain.len().saturating_add(aead::TAG_LEN) {

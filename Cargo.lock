@@ -234,7 +234,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "onyx-crypto"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "argon2",
  "blake2",
@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-fuzz"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "curve25519-dalek",
  "hkdf",

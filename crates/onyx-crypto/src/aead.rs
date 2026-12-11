@@ -8,10 +8,12 @@
 //!
 //! ```
 //! # use onyx_crypto::{aead, Key32, RandomError, RandomSource};
-//! # struct Test; impl RandomSource for Test {
-//! #     fn fill(&mut self, o: &mut [u8]) -> Result<(), RandomError> { o.fill(1); Ok(()) } }
+//! # // Compteur : source de test seulement, jamais un vrai aléa.
+//! # struct Test(u8); impl RandomSource for Test {
+//! #     fn fill(&mut self, o: &mut [u8]) -> Result<(), RandomError> {
+//! #         for b in o { self.0 = self.0.wrapping_add(1); *b = self.0; } Ok(()) } }
 //! let key = Key32::from_bytes([0; 32]);
-//! let n = aead::Nonce::random(&mut Test)?;
+//! let n = aead::Nonce::random(&mut Test(0))?;
 //! let bytes = *n.bytes();
 //! let sealed = aead::seal(&key, n, b"aad", b"vecteur de test")?;
 //! assert_eq!(aead::open(&key, &bytes, b"aad", &sealed)?.expose(), b"vecteur de test");
@@ -22,10 +24,12 @@
 //!
 //! ```compile_fail,E0382
 //! # use onyx_crypto::{aead, Key32, RandomError, RandomSource};
-//! # struct Test; impl RandomSource for Test {
-//! #     fn fill(&mut self, o: &mut [u8]) -> Result<(), RandomError> { o.fill(1); Ok(()) } }
+//! # // Compteur : source de test seulement, jamais un vrai aléa.
+//! # struct Test(u8); impl RandomSource for Test {
+//! #     fn fill(&mut self, o: &mut [u8]) -> Result<(), RandomError> {
+//! #         for b in o { self.0 = self.0.wrapping_add(1); *b = self.0; } Ok(()) } }
 //! let key = Key32::from_bytes([0; 32]);
-//! let n = aead::Nonce::random(&mut Test)?;
+//! let n = aead::Nonce::random(&mut Test(0))?;
 //! let _ = aead::seal(&key, n, b"", b"a")?;
 //! let _ = aead::seal(&key, n, b"", b"b")?;
 //! # Ok::<(), onyx_crypto::CryptoError>(())
@@ -53,10 +57,11 @@ impl Nonce {
     /// nonces aléatoires est négligeable même après 2^64 messages).
     ///
     /// # Errors
-    /// [`CryptoError::Random`] si la source refuse.
+    /// [`CryptoError::Random`] si la source refuse ou rend un tirage faible
+    /// ([`crate::rng::fill_checked`]).
     pub fn random(rng: &mut dyn RandomSource) -> Result<Self, CryptoError> {
         let mut n = [0u8; NONCE_LEN];
-        rng.fill(&mut n).map_err(|_| CryptoError::Random)?;
+        crate::rng::fill_checked(rng, &mut n)?;
         Ok(Self(n))
     }
 

@@ -12,17 +12,23 @@ pub fn hex(s: &str) -> Vec<u8> {
 }
 
 /// Source qui rend exactement ces octets (le nonce d'un vecteur public),
-/// et refuse toute autre longueur.
+/// et refuse toute autre longueur ; La sonde des tests de santé d'Onyx (second tirage de 16 octets) reçoit un motif fixe, distinct de tout vecteur.
 #[cfg(feature = "random")]
 pub struct Exact(pub Vec<u8>);
 
 #[cfg(feature = "random")]
 impl onyx_crypto::RandomSource for Exact {
     fn fill(&mut self, out: &mut [u8]) -> Result<(), onyx_crypto::RandomError> {
+        if self.0.is_empty() {
+            for (i, b) in out.iter_mut().enumerate() {
+                *b = u8::try_from(i % 256).unwrap_or(0).wrapping_mul(0x3d) ^ 0xa5;
+            }
+            return Ok(());
+        }
         if self.0.len() != out.len() {
             return Err(onyx_crypto::RandomError);
         }
-        out.copy_from_slice(&self.0);
+        out.copy_from_slice(&std::mem::take(&mut self.0));
         Ok(())
     }
 }

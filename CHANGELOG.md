@@ -1,5 +1,33 @@
 # Journal des versions d'Onyx
 
+## 0.6.0 — 2026-12-11 · « La source qui ment »
+
+Suite des corrections de la relecture adverse `onyx-review-1` : l'aléa.
+Les octets dérivés ne changent pas ; une source faible qui passait sans
+erreur est maintenant refusée.
+
+- **I-6** : `rng::fill_checked`, par où passent `Key32::random`,
+  `Nonce::random` et `SigningKey::random` : tampon mis à zéro avant le
+  tirage ; morceau de 8 octets resté nul refusé (chaque morceau aligné et
+  les 8 derniers octets, ce qui attrape un remplissage partiel à toute
+  longueur) ; deux morceaux égaux parmi les 64 premiers octets refusés ;
+  second tirage de 16 octets égal au début du premier refusé (source
+  bloquée) ; un tirage de moins de 16 octets se fait sur 16 ; sur refus, la
+  sortie est remise à zéro. Pour une source honnête, chaque test se trompe
+  avec une probabilité de l'ordre de 2^-64 ; coût, un tirage de 16 octets
+  de plus. Les sources de la preuve `p01` du relecteur (constante, nulle,
+  à moitié remplie) sont devenues `tests/alea.rs` : rouges sur 0.5.0 (cinq
+  échecs), vertes depuis.
+- **Promesse reformulée** : un générateur cloné ou restauré d'un instantané
+  reste indétectable (ses tirages sont ceux de son jumeau) ; un test
+  l'écrit (`cloned_generator_stays_undetectable`), le README et la
+  conception (§5.6) le disent.
+- Les sources de test (exemples de la documentation, vecteurs, fuzzing)
+  fournissent la sonde ; l'exemple de la documentation n'est plus une
+  source constante. Aucun nonce valide de Wycheproof n'est refusé par les
+  tests de santé (compté par le test). La cible de fuzzing `aead_open`
+  compte un nonce refusé comme un refus.
+
 ## 0.5.0 — 2026-12-11 · « La mémoire rendue »
 
 Suite des corrections de la relecture adverse `onyx-review-1` : Argon2id.

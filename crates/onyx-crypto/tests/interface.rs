@@ -10,7 +10,8 @@ use onyx_crypto::Domain;
 mod nonce {
     use onyx_crypto::{CryptoError, Key32, RandomError, RandomSource, aead};
 
-    /// Source qui rend des octets fixés, puis refuse.
+    /// Source qui rend des octets fixés, puis refuse (la sonde des tests de
+    /// santé compte : elle est fournie par l'appelant du test).
     struct Fixed(Vec<u8>);
 
     impl RandomSource for Fixed {
@@ -27,7 +28,7 @@ mod nonce {
 
     #[test]
     fn nonce_comes_from_the_source_and_is_read_before_sealing() {
-        let mut rng = Fixed((0u8..24).collect());
+        let mut rng = Fixed((0u8..40).collect());
         let nonce = aead::Nonce::random(&mut rng).unwrap();
         let bytes = *nonce.bytes();
         assert_eq!(bytes.to_vec(), (0u8..24).collect::<Vec<_>>());
@@ -48,7 +49,7 @@ mod nonce {
 
     #[test]
     fn nonce_debug_hides_nothing_secret_but_shows_nothing_either() {
-        let nonce = aead::Nonce::random(&mut Fixed(vec![9; 24])).unwrap();
+        let nonce = aead::Nonce::random(&mut Fixed((9u8..49).collect())).unwrap();
         assert_eq!(format!("{nonce:?}"), "Nonce(…)");
     }
 }

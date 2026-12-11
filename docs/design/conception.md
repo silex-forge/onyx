@@ -47,7 +47,7 @@ défaut** (N6) : un client ne compile que ce qu'il emploie.
 | `hash` | `digest` | `sha2`, `subtle` |
 | `kdf` | `kdf` | `hkdf`, `sha2` |
 | `password` | `argon` | `argon2` |
-| `random` | `rng`, `Key32::random`, `SigningKey::random` (avec `sign`) | — |
+| `random` | `rng` (`RandomSource`, `fill_checked`), `Key32::random`, `SigningKey::random` (avec `sign`) | — |
 | `aead` | `aead` ; active `random`, seul moyen de faire naître un nonce | `chacha20poly1305` |
 | `sign` | `sign` | `ed25519-dalek`, `curve25519-dalek` |
 
@@ -98,7 +98,7 @@ Elles disparaîtront quand de vrais usages, TLS en tête, les remplaceront.
 | I2 | Un nonce ne naît que de l'aléa | seul constructeur : `Nonce::random` | interface ; aucun constructeur depuis des octets |
 | I3 | Toute dérivation a un domaine | `hkdf_sha512` exige un `Domain`, non vide | `empty_domain_is_refused` ; dans une constante, une étiquette vide ne compile pas |
 | I4 | Deux appels qui diffèrent par le domaine, un morceau de contexte ou d'IKM, ou le découpage, donnent deux entrées HKDF différentes | chaque morceau précédé de sa longueur (N8) | `regression_i2_*`, `hkdf_sha512_is_framed_hkdf`, `domain_and_context_are_framed_apart`, `croisement`, cible `hkdf_parts` (référence encadrée écrite autrement) |
-| I5 | Sans entropie, pas de valeur | chaque tirage propage le refus de la source | `nonce_refused_without_entropy` |
+| I5 | Sans entropie, pas de valeur ; un tirage manifestement faible est refusé | chaque tirage propage le refus de la source et passe les tests de santé de `fill_checked` (5.6) | `nonce_refused_without_entropy`, `tests/alea.rs` (`regression_i6_*`) |
 | I6 | Une clé ne se copie pas et ne s'imprime pas | ni `Clone`, ni `Copy`, `Debug` réduit à la forme | `compile_fail` (E0599) dans `secret`, `debug_shows_only_the_shape` |
 | I7 | Une clé libérée est effacée | `Drop` par `zeroize` | `secret_efface_a_la_liberation` (allocateur qui lit les blocs libérés) |
 | I8 | La pile morte ne garde pas la clé dérivée | dérivation écrite en place, puis `scrub_stack` | `pile_morte_apres_hkdf` (témoin : la crate nue en laisse) |
@@ -201,11 +201,25 @@ interprétée).
 
 ### 5.6 Aléa défaillant
 
-*Menace* : une source sans entropie qui rend des zéros ou rien.
+*Menace* : une source sans entropie qui rend des zéros ou rien, qui ne
+remplit qu'une partie du tampon et dit `Ok`, qui rend une constante ou le
+même tampon à chaque appel ; un générateur dupliqué (état cloné, `fork`,
+instantané de machine virtuelle restauré).
 *Défense* : I5. Onyx ne tire jamais d'aléa lui-même (pas de `getrandom`) :
-tests déterministes, et une source unique par système.
-*Limite* : une source qui ment, rendant des octets prévisibles, n'est pas
-détectable ici.
+tests déterministes, et une source unique par système. Depuis 0.6.0
+(relecture I-6), tout tirage passe par `rng::fill_checked` : tampon mis à
+zéro avant, morceau de 8 octets resté nul refusé (chaque morceau aligné et
+les 8 derniers octets), deux morceaux égaux parmi les 64 premiers octets
+refusés, second tirage de 16 octets égal au début du premier refusé ; sur
+refus, la sortie est remise à zéro. Pour une source honnête, chaque test se
+trompe avec une probabilité de l'ordre de 2^-64. *Coût* : un tirage de 16
+octets de plus par clé ou par nonce.
+*Limite* : un générateur dupliqué rend des octets d'apparence aléatoire,
+les mêmes que son jumeau, et une source qui ment avec des octets
+prévisibles d'apparence aléatoire ne se voit pas davantage : aucun test
+local ne peut les reconnaître (`cloned_generator_stays_undetectable`
+l'écrit). C'est à la source de Silex (service `entropy`) de ne jamais être
+dupliquée.
 
 ### 5.7 Temps et canaux auxiliaires
 

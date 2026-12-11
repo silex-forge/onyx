@@ -101,7 +101,8 @@ mod aead_vectors {
 
     #[test]
     fn xchacha_short_input_is_refused_without_panic() {
-        let nonce = [0u8; 24];
+        // Nonce quelconque, mais qui passe les tests de santé de l'aléa.
+        let nonce: [u8; 24] = core::array::from_fn(|i| u8::try_from(i).unwrap());
         for len in 0..aead::TAG_LEN {
             assert_eq!(
                 aead::open(&key(KEY), &nonce, b"", &vec![0u8; len]).err(),

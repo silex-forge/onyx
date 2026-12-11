@@ -154,13 +154,16 @@ mod xchacha20poly1305 {
         include_str!("../../../../tests/vecteurs/wycheproof/xchacha20_poly1305_test.json");
 
     /// Valides : `open` rend le clair et `seal`, sous le même nonce (fourni
-    /// par une source exacte), rend le même chiffré. Invalides : `open`
+    /// par une source exacte), rend le même chiffré ; un nonce que les tests
+    /// de santé de l'aléa refusent (morceau de 8 octets nul ou répété) n'est
+    /// rejoué que par `open`, et compté à part. Invalides : `open`
     /// refuse (`Authentication`), ou le nonce n'a pas 24 octets et le type
     /// de `open` ne peut pas le porter.
     #[test]
     fn every_vector_judged() {
         let doc = load(FILE, "XCHACHA20-POLY1305", "aead_test_schema_v1.json");
         let mut tally = Tally::default();
+        let mut weak_nonces = 0u32;
         for (group, test) in cases(&doc) {
             let id = test.get("tcId").u64();
             assert_eq!(group.get("keySize").u64(), 256);
@@ -184,12 +187,17 @@ mod xchacha20poly1305 {
             let opened = aead::open(&key, &nonce, &aad, &sealed);
             if valid {
                 assert_eq!(opened.unwrap().expose(), msg, "vecteur {id}");
-                let n = aead::Nonce::random(&mut Exact(iv.clone())).unwrap();
-                assert_eq!(
-                    aead::seal(&key, n, &aad, &msg).unwrap(),
-                    sealed,
-                    "vecteur {id}"
-                );
+                match aead::Nonce::random(&mut Exact(iv.clone())) {
+                    Ok(n) => assert_eq!(
+                        aead::seal(&key, n, &aad, &msg).unwrap(),
+                        sealed,
+                        "vecteur {id}"
+                    ),
+                    Err(e) => {
+                        assert_eq!(e, CryptoError::Random, "vecteur {id}");
+                        weak_nonces += 1;
+                    }
+                }
                 tally.accepted += 1;
             } else {
                 assert_eq!(
@@ -209,8 +217,12 @@ mod xchacha20poly1305 {
                     unrepresentable: 9
                 }
             );
+            assert_eq!(weak_nonces, WEAK_NONCES);
         }
     }
+
+    /// Nonces valides de Wycheproof qu'Onyx refuserait de tirer.
+    const WEAK_NONCES: u32 = 0;
 }
 
 #[cfg(feature = "kdf")]

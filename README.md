@@ -6,10 +6,10 @@ système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
 ses projets portent des noms de pierres et vivent sous
 [`silex-forge`](https://github.com/silex-forge).
 
-**État : 0.5.0 — corrections de la relecture adverse : HKDF encadrée sans
+**État : 0.6.0 — corrections de la relecture adverse : HKDF encadrée sans
 ambiguïté, signatures préfixées, primitives nues retirées de l'interface
 (0.4.0) ; mémoire d'Argon2id effacée et paramètres lus bornés par une
-politique (0.5.0).** Onyx est sorti, avec son historique, du dépôt du
+politique (0.5.0) ; tests de santé de l'aléa (0.6.0).** Onyx est sorti, avec son historique, du dépôt du
 coffre de mots de passe [Obsidienne](https://github.com/silex-forge/obsidienne),
 son premier client (0.1.0) ; 0.2.0 a ajouté les signatures et le hachage par
 blocs dont le répertoire d'applications Géode a besoin ; 0.3.0 l'a découpé en
@@ -46,9 +46,10 @@ Ce qui compense, sans remplacer un audit :
 
 ## Ce qu'Onyx garantit par construction
 
-- **Un nonce ne sert qu'une fois** : `aead::Nonce` ne naît que de 24 octets
-  d'aléa, ne se copie ni ne se clone, et `seal` le consomme ; le
-  réutiliser ne compile pas.
+- **Un nonce ne sert qu'une fois** : `aead::Nonce` ne naît que d'un tirage
+  de 24 octets, ne se copie ni ne se clone, et `seal` le consomme ; le
+  réutiliser ne compile pas. Deux tirages ne diffèrent que si la source
+  tient son contrat (voir plus bas).
 - **La séparation de domaine est obligatoire et sans ambiguïté** : toute
   dérivation HKDF nomme un `Domain`, et chaque morceau (étiquette, contexte,
   matière d'entrée) est précédé de sa longueur ; deux domaines, deux
@@ -63,9 +64,11 @@ Ce qui compense, sans remplacer un audit :
   sont effacées à la libération, ne sont ni `Clone` ni `Copy`, et leur
   `Debug` ne montre que leur forme. La pile morte des dérivations est
   réécrite, et un test mesure qu'il n'y reste aucune copie.
-- **L'aléa refuse sans entropie** : toute fonction qui tire de l'aléa rend
-  une erreur si la source fournie par l'appelant refuse, jamais une valeur
-  faible.
+- **L'aléa refuse sans entropie et refuse le manifestement faible** : toute
+  fonction qui tire de l'aléa rend une erreur si la source fournie par
+  l'appelant refuse, et les tests de santé de `rng::fill_checked` refusent
+  un remplissage partiel, une sortie constante ou répétée et une source qui
+  rend deux fois la même chose (depuis 0.6.0).
 - **Une signature ne vaut que pour son usage, sa clé et son message** :
   vérification Ed25519 stricte (refus des clés non canoniques, de petit
   ordre ou à composante de torsion, de `S` et de `R` non canoniques), sous
@@ -93,11 +96,14 @@ Ce qui compense, sans remplacer un audit :
   évitent. Le temps constant est celui que promettent les crates, pas une
   mesure.
 - **L'audit** : voir plus haut.
-- **La qualité de l'aléa** : Onyx refuse une source qui refuse ; il ne peut
-  pas reconnaître une source qui ment.
+- **La qualité de l'aléa** : un générateur cloné, restauré d'un instantané
+  ou dupliqué par `fork`, ou une source qui ment avec des octets
+  d'apparence aléatoire, ne se reconnaît pas : ses tirages sont les mêmes
+  que ceux de son jumeau et passent tout test local. Un test l'écrit ;
+  c'est à la source de Silex de ne jamais être dupliquée.
 - **Les déplacements de valeurs secrètes** : voir la conception, §5.5.
 
-## Ce qu'il y a dedans (0.5.0)
+## Ce qu'il y a dedans (0.6.0)
 
 Chaque famille est une fonctionnalité Cargo ; **aucune n'est active par
 défaut**.

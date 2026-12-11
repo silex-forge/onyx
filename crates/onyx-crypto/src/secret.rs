@@ -33,11 +33,12 @@ impl Key32 {
     /// Clé tirée de `rng`.
     ///
     /// # Errors
-    /// [`CryptoError::Random`] si la source refuse.
+    /// [`CryptoError::Random`] si la source refuse ou rend un tirage faible
+    /// ([`crate::rng::fill_checked`]).
     #[cfg(feature = "random")]
     pub fn random(rng: &mut dyn RandomSource) -> Result<Self, CryptoError> {
         let mut key = Self([0; 32]);
-        rng.fill(&mut key.0).map_err(|_| CryptoError::Random)?;
+        crate::rng::fill_checked(rng, &mut key.0)?;
         Ok(key)
     }
 
