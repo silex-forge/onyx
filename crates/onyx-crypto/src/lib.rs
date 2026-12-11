@@ -46,8 +46,9 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-// Sur `x86_64-unknown-none` (sans virgule flottante matérielle), rustc
-// 1.96.0 plante (SIGILL dans LLVM) en compilant le moteur AVX2 de
+// Sur une cible x86_64 sans SSE2 (sans virgule flottante matérielle :
+// `x86_64-unknown-none`, et aussi `x86_64-unknown-uefi`, vérifié en 0.7.1,
+// relecture S-3), rustc 1.96.0 plante (SIGILL dans LLVM) en compilant le moteur AVX2 de
 // `poly1305`, et de même sur le dorsal vectoriel de `curve25519-dalek`. Le
 // contournement, des moteurs portables, se choisit par des options de
 // compilation que Cargo ne transmet pas d'un dépôt à ses clients : chaque
@@ -57,25 +58,27 @@
 // avec la marche à suivre, au lieu de planter.
 #[cfg(all(
     target_arch = "x86_64",
-    target_os = "none",
+    not(target_feature = "sse2"),
     feature = "aead",
     not(all(poly1305_backend = "soft", chacha20_backend = "soft"))
 ))]
 compile_error!(
-    "onyx-crypto (aead) sur x86_64-unknown-none : moteurs portables exigés (rustc 1.96.0 plante \
-     sur poly1305 AVX2). Ajouter à .cargo/config.toml : [target.x86_64-unknown-none] rustflags = \
+    "onyx-crypto (aead) sur x86_64 sans SSE2 : moteurs portables exigés (rustc 1.96.0 plante \
+     sur poly1305 AVX2). Ajouter à .cargo/config.toml, pour x86_64-unknown-none comme pour \
+     x86_64-unknown-uefi : [target.<cible>] rustflags = \
      [\"--cfg\", 'poly1305_backend=\"soft\"', \"--cfg\", 'chacha20_backend=\"soft\"']"
 );
 #[cfg(all(
     target_arch = "x86_64",
-    target_os = "none",
+    not(target_feature = "sse2"),
     feature = "sign",
     not(curve25519_dalek_backend = "serial")
 ))]
 compile_error!(
-    "onyx-crypto (sign) sur x86_64-unknown-none : moteurs portables exigés (rustc 1.96.0 plante \
-     sur le dorsal vectoriel de curve25519-dalek). Ajouter à .cargo/config.toml : \
-     [target.x86_64-unknown-none] rustflags = [\"--cfg\", 'curve25519_dalek_backend=\"serial\"']"
+    "onyx-crypto (sign) sur x86_64 sans SSE2 : moteurs portables exigés (rustc 1.96.0 plante \
+     sur le dorsal vectoriel de curve25519-dalek). Ajouter à .cargo/config.toml, pour \
+     x86_64-unknown-none comme pour x86_64-unknown-uefi : \
+     [target.<cible>] rustflags = [\"--cfg\", 'curve25519_dalek_backend=\"serial\"']"
 );
 
 extern crate alloc;

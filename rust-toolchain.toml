@@ -4,6 +4,7 @@
 [toolchain]
 channel = "1.96.0"
 components = ["rustfmt", "clippy"]
-# Cible sans `std` : la porte de qualité y construit les bibliothèques.
-targets = ["x86_64-unknown-none"]
+# Cibles sans `std` : la porte de qualité y construit les bibliothèques
+# (la cible nue de Basalte, et celle de Galet pour la garde).
+targets = ["x86_64-unknown-none", "x86_64-unknown-uefi"]
 profile = "minimal"

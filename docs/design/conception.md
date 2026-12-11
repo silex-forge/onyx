@@ -25,7 +25,10 @@ domaine d'un client, ni format de fichier. Ces choses vivent chez le client
 - **Rust seulement, aucun code C** (D28) : ni crate `-sys`, ni liaison FFI,
   ni `cc`, `cmake`, `bindgen`, `pkg-config` dans l'arbre, dépendances de
   développement et de construction comprises. `check.sh` le vérifie par
-  `cargo tree`, pour l'hôte et pour `x86_64-unknown-none`.
+  `cargo tree`, pour l'hôte et pour `x86_64-unknown-none` ; aucune crate ne
+  déclare `links`, et seules `cpufeatures`, `curve25519-dalek`, `proc-macro2`
+  et `quote`, à leur version épinglée et relues, ont un script de
+  construction (qui n'exécute que `rustc`).
 - `#![no_std]` + `alloc` ; `#![forbid(unsafe_code)]`. Seuls des fichiers de
   test lèvent `unsafe`, pour un allocateur de mesure et la lecture de la
   pile morte (`tests/effacement.rs`).
@@ -258,7 +261,14 @@ dupliquée.
 contenu ; accès mémoire dépendant des secrets.
 *Défense* : comparaisons par `subtle` ; ChaCha20, Poly1305, SHA-2 et
 BLAKE2 sont sans table indexée par secret.
-*Limite* : **aucune mesure** de temps constant n'est faite ; consommation,
+*Limite* : **aucune mesure** de temps constant n'est faite (relecture
+S-4) : les moteurs portables imposés sur la cible nue ont été **lus**, pas
+mesurés ni désassemblés — `poly1305` (`soft.rs`) réduit par masques,
+`chacha20` portable n'est qu'additions, rotations et ou exclusifs,
+`curve25519-dalek` `serial` est le moteur 64 bits de référence ; un masque
+peut redevenir branche à la compilation, et seul l'examen du code machine
+ou une mesure le dirait. Le mutant qui remplace `ct_eq` par `==` (M29) est
+indécelable par un test fonctionnel pour la même raison. Consommation,
 rayonnement et fautes provoquées sont hors du modèle.
 
 ### 5.8 Chaîne d'approvisionnement
@@ -278,8 +288,9 @@ mineure ; chaque client passe à la sienne quand il le décide.
 
 ## 7. Cible sans `std` : le plantage de rustc 1.96.0
 
-Sur `x86_64-unknown-none` (sans virgule flottante matérielle), rustc 1.96.0
-plante, SIGILL dans LLVM, en compilant le moteur AVX2 de `poly1305` (constaté
+Sur `x86_64-unknown-none` (sans virgule flottante matérielle) et sur
+`x86_64-unknown-uefi` (vérifié en 0.7.1, relecture S-3 : même SIGILL sur
+`poly1305`, en profil de test comme optimisé), rustc 1.96.0 plante, SIGILL dans LLVM, en compilant le moteur AVX2 de `poly1305` (constaté
 le 2026-12-11 en construisant Obsidienne) et le dorsal vectoriel de
 `curve25519-dalek` (constaté le même jour par Géode). Contournement : les
 moteurs portables, par `--cfg poly1305_backend="soft"`,
@@ -287,8 +298,9 @@ moteurs portables, par `--cfg poly1305_backend="soft"`,
 L'hôte garde les moteurs SIMD, choisis à l'exécution.
 
 Ces options vivent dans `.cargo/config.toml`, que Cargo **ne transmet pas**
-aux clients. D'où la garde de `lib.rs`, **par famille** depuis 0.3.0 : sur
-cette cible, `aead` sans `poly1305_backend="soft"` et
+aux clients. D'où la garde de `lib.rs`, **par famille** depuis 0.3.0, et pour
+toute cible x86_64 sans SSE2 depuis 0.7.1 (`not(target_feature = "sse2")`,
+ce qui couvre les deux cibles) : sur ces cibles, `aead` sans `poly1305_backend="soft"` et
 `chacha20_backend="soft"`, ou `sign` sans `curve25519_dalek_backend="serial"`,
 arrêtent `onyx-crypto` par `compile_error!` avec la marche à suivre ; les
 autres familles n'exigent rien. `check.sh` vérifie chaque face : `aead` et
@@ -296,7 +308,8 @@ autres familles n'exigent rien. `check.sh` vérifie chaque face : `aead` et
 par `cargo check`, qui n'appelle pas LLVM et ne déclenche donc pas le
 plantage ; `aead` et `sign` construites (`cargo build`, par LLVM) avec leurs
 seules options ; `hash`, `kdf`, `password` et `random` construites sans
-aucune option. Coût : AEAD et Ed25519 plus lents sur cette cible. Silex aura
+aucune option, sur les deux cibles. Coût : AEAD et Ed25519 plus lents sur
+ces cibles. Silex aura
 le même besoin tant que le défaut existe ; à revoir à chaque changement de
 chaîne.
 
@@ -425,18 +438,15 @@ le jour où SLH-DSA (ou un autre) s'ajoute, chaque endroit qui vérifie devra
 le traiter, sous peine de ne pas compiler ; une signature n'est valide que
 si toutes ses moitiés présentes le sont, et la clé et la signature doivent
 avoir les mêmes moitiés. *Coût* : aucun aujourd'hui.
-
-### N8 — HKDF encadrée morceau par morceau (0.4.0)
-
-Relecture I-2 : `info = étiquette ‖ contexte`, sans longueur, n'était pas
-injectif (`Domain("a.b")` + `".v1"` = `Domain("a.b.v1")`). Depuis 0.4.0,
-IKM = `Σ LE64(|mᵢ|) ‖ mᵢ` et `info` = `LE64(|étiquette|) ‖ étiquette ‖
-Σ LE64(|cᵢ|) ‖ cᵢ`. *Raison* : l'encodage est injectif, donc deux appels
-différents donnent deux entrées HKDF différentes, même si un tiers choisit
-un morceau. *Coût* : **toutes les clés dérivées changent** (rupture des
-octets, version mineure) ; Obsidienne change de format ; huit octets par
-morceau. *Écarté* : un séparateur (ambigu si le morceau le contient) ;
-encadrer seulement l'étiquette (le contexte en morceaux restait ambigu).
+*Reste à trancher avec la seconde moitié* (relecture S-2) : c'est la
+**clé** qui décide quelles moitiés sont exigées ; une clé hybride dont on
+retirerait la moitié post-quantique en transit deviendrait une clé
+« Ed25519 seule » valide (`PublicKey::from_ed25519` reste offert). Rien
+d'exploitable aujourd'hui (aucune clé hybride n'existe) ; la seconde moitié
+devra venir avec une clé hybride encodée d'un seul tenant et un identifiant
+de clé qui couvre ses deux moitiés (ce que Géode fait déjà avec
+`signature.key != key.id`), et sans chemin qui fabrique une clé Ed25519
+seule à partir des octets d'une clé hybride.
 
 ### N6 — Une fonctionnalité Cargo par famille, aucune par défaut (0.3.0)
 
@@ -462,6 +472,19 @@ Décision du contrôleur sur le dossier de 0.2.0 : construction A de la
 *Raison* : ne dépend d'aucune garantie de non-réécriture. *Coût* : 24
 octets par pointeur, un tirage d'aléa par étendue. L'interface détachée sur
 place viendra après les corrections de la relecture, avec le même `Nonce`.
+
+
+### N8 — HKDF encadrée morceau par morceau (0.4.0)
+
+Relecture I-2 : `info = étiquette ‖ contexte`, sans longueur, n'était pas
+injectif (`Domain("a.b")` + `".v1"` = `Domain("a.b.v1")`). Depuis 0.4.0,
+IKM = `Σ LE64(|mᵢ|) ‖ mᵢ` et `info` = `LE64(|étiquette|) ‖ étiquette ‖
+Σ LE64(|cᵢ|) ‖ cᵢ`. *Raison* : l'encodage est injectif, donc deux appels
+différents donnent deux entrées HKDF différentes, même si un tiers choisit
+un morceau. *Coût* : **toutes les clés dérivées changent** (rupture des
+octets, version mineure) ; Obsidienne change de format ; huit octets par
+morceau. *Écarté* : un séparateur (ambigu si le morceau le contient) ;
+encadrer seulement l'étiquette (le contexte en morceaux restait ambigu).
 
 ## Sources
 

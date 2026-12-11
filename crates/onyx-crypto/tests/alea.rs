@@ -122,12 +122,19 @@ fn cloned_generator_stays_undetectable() {
     assert_eq!(ka.expose(), kb.expose());
 }
 
+/// Une source honnête passe à toute longueur, et c'est bien son tirage qui
+/// est rendu : en entier, ou pour moins de 16 octets, le début d'un tirage
+/// de 16 (mutant « tirage court rendu nul » tué).
 #[test]
 fn honest_looking_source_accepted_for_every_length() {
     let mut rng = Prng(7);
     for len in 0..200 {
+        let mut twin = rng.clone();
         let mut out = vec![0u8; len];
         fill_checked(&mut rng, &mut out).unwrap();
+        let mut expected = vec![0u8; len.max(16)];
+        twin.fill(&mut expected).unwrap();
+        assert_eq!(out, expected[..len], "longueur {len}");
     }
 }
 
@@ -149,6 +156,35 @@ fn half_fill_refused_at_every_length() {
 
 /// Une source qui ne remplit rien (et dit `Ok`) est refusée : la mise à
 /// zéro préalable rend le défaut visible.
+/// Un bloc de 8 octets nuls au-delà des 64 premiers (que la recherche de
+/// blocs égaux ne voit pas) suffit au refus, et deux tels blocs aussi : la
+/// détection ne se compense pas (mutants `|=` → `&=` et `^=` de `draw`
+/// tués).
+#[test]
+fn zero_chunks_past_the_paired_window_refused() {
+    struct Holes(Prng, &'static [usize]);
+    impl RandomSource for Holes {
+        fn fill(&mut self, out: &mut [u8]) -> Result<(), RandomError> {
+            self.0.fill(out)?;
+            for &at in self.1 {
+                if let Some(chunk) = out.get_mut(at..at + 8) {
+                    chunk.fill(0);
+                }
+            }
+            Ok(())
+        }
+    }
+    for holes in [&[80][..], &[80, 120][..], &[80, 120, 160][..]] {
+        let mut out = [0u8; 200];
+        assert_eq!(
+            fill_checked(&mut Holes(Prng(11), holes), &mut out),
+            Err(CryptoError::Random),
+            "blocs nuls en {holes:?}"
+        );
+        assert_eq!(out, [0u8; 200]);
+    }
+}
+
 #[test]
 fn untouched_buffer_refused() {
     struct Nothing;

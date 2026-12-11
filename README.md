@@ -6,11 +6,12 @@ système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
 ses projets portent des noms de pierres et vivent sous
 [`silex-forge`](https://github.com/silex-forge).
 
-**État : 0.7.0 — corrections de la relecture adverse : HKDF encadrée sans
+**État : 0.7.1 — corrections de la relecture adverse : HKDF encadrée sans
 ambiguïté, signatures préfixées, primitives nues retirées de l'interface
 (0.4.0) ; mémoire d'Argon2id effacée et paramètres lus bornés par une
 politique (0.5.0) ; tests de santé de l'aléa (0.6.0) ; secrets sur le tas
-et pile morte mesurée vide dans les deux profils (0.7.0).** Onyx est sorti, avec son historique, du dépôt du
+et pile morte mesurée vide dans les deux profils (0.7.0) ; fuzzing
+structuré, contrôle « aucun C » positif et garde étendue à UEFI (0.7.1).** Onyx est sorti, avec son historique, du dépôt du
 coffre de mots de passe [Obsidienne](https://github.com/silex-forge/obsidienne),
 son premier client (0.1.0) ; 0.2.0 a ajouté les signatures et le hachage par
 blocs dont le répertoire d'applications Géode a besoin ; 0.3.0 l'a découpé en
@@ -101,7 +102,10 @@ Ce qui compense, sans remplacer un audit :
   reconstruit plus (depuis 0.5.0).
 - `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, **aucun code C** :
   ni crate `-sys`, ni `cc`, `cmake`, `bindgen` ou `pkg-config` dans l'arbre,
-  vérifié par `cargo tree` pour l'hôte et pour `x86_64-unknown-none`.
+  aucune crate qui déclare `links`, et des scripts de construction en liste
+  blanche, relus à leur version épinglée (`cpufeatures`, `curve25519-dalek`,
+  `proc-macro2`, `quote` : ils n'exécutent que `rustc`), vérifié par
+  `cargo tree` pour l'hôte et pour `x86_64-unknown-none` (depuis 0.7.1).
 
 ## Ce qu'Onyx ne garantit pas
 
@@ -127,7 +131,7 @@ Ce qui compense, sans remplacer un audit :
   séparation de domaine à la dérivation, pas le type, qui sépare les
   usages.
 
-## Ce qu'il y a dedans (0.7.0)
+## Ce qu'il y a dedans (0.7.1)
 
 Chaque famille est une fonctionnalité Cargo ; **aucune n'est active par
 défaut**.
@@ -161,15 +165,16 @@ Les combinaisons de Géode (`sign`, `hash`) et d'Obsidienne (`password`,
 `kdf`, `aead`, `random`, `hash`) sont construites et testées par `check.sh`,
 comme chaque famille seule.
 
-**Sur `x86_64-unknown-none`**, rustc 1.96.0 plante (SIGILL dans LLVM) en
-compilant le moteur AVX2 de `poly1305` et le dorsal vectoriel de
-`curve25519-dalek`. Le contournement, des moteurs portables, est une option
+**Sur une cible x86_64 sans SSE2** — `x86_64-unknown-none`, et aussi
+`x86_64-unknown-uefi` (vérifié en 0.7.1) —, rustc 1.96.0 plante (SIGILL
+dans LLVM) en compilant le moteur AVX2 de `poly1305` et le dorsal vectoriel
+de `curve25519-dalek`. Le contournement, des moteurs portables, est une option
 de compilation que Cargo ne transmet pas d'un dépôt à ses clients. Chaque
 client pose dans son `.cargo/config.toml` celles des familles qu'il active,
 et seulement celles-là :
 
 ```toml
-[target.x86_64-unknown-none]
+[target.x86_64-unknown-none]   # de même pour [target.x86_64-unknown-uefi]
 rustflags = [
     # aead
     "--cfg", 'poly1305_backend="soft"',
@@ -188,13 +193,17 @@ la marche à suivre, au lieu de laisser rustc planter. `hash`, `kdf`,
 ```sh
 ./check.sh             # tout : documents, fmt, clippy, tests, doc, chaque
                        # combinaison de fonctionnalités (no_std compris),
-                       # garde, aucun C, fuzzing court, Miri
+                       # garde, aucun C, essai de la porte, fuzzing
+                       # court, Miri
 ./check.sh --no-miri   # sans Miri
 ```
 
 Chaîne stable 1.96.0 (`rust-toolchain.toml`) ; Miri sur la chaîne nocturne
 figée `nightly-2026-12-06`. Le banc `onyx-fuzz` rejoue tout échec par sa
-graine (`onyx-fuzz <cible> --case GRAINE`).
+graine (`onyx-fuzz <cible> --case GRAINE`). Une étape n'est verte que si
+elle a produit tous ses résultats attendus (nombre de tests Miri, de cibles
+de fuzzing, de mutants jugés) ; `scripts/essai-porte.sh` le prouve à chaque
+passage.
 
 ## Documents
 

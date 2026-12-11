@@ -13,7 +13,7 @@ chaque nouvelle famille arrive sous sa propre fonctionnalité Cargo.
 |---|---|---|
 | 0.2.0 (**fait**) | Géode, Galet, mise à jour du système | Ed25519 en vérification stricte et en signature ; SHA-256 en flux |
 | 0.3.0 (**fait**) | tous | une fonctionnalité Cargo par famille, aucune par défaut ; vecteurs Wycheproof (Ed25519, XChaCha20-Poly1305, HKDF-SHA-256 et SHA-512) |
-| 0.4.0 (**fait**) | tous | corrections de la relecture `onyx-review-1` : HKDF encadrée (rupture des octets), préfixe des signatures, primitives nues privées, `Domain::try_new` ; la suite des corrections en 0.5.0 et après |
+| 0.4.0 à 0.7.1 (**fait**) | tous | corrections de la relecture `onyx-review-1`, toutes : HKDF encadrée (rupture des octets, 0.4.0), préfixe des signatures, primitives nues privées, `Domain::try_new` ; mémoire d'Argon2id effacée et `KdfPolicy` (0.5.0) ; tests de santé de l'aléa (0.6.0) ; secrets sur le tas et pile morte mesurée dans les deux profils (0.7.0) ; fuzzing structuré, contrôle « aucun C » positif, garde UEFI (0.7.1) |
 | après les corrections | Ardoise | chiffrement par étendue sur place, étiquette à part, nonce aléatoire rangé dans le pointeur (**décidé**, §3) |
 | ensuite | comptes (`accountd`), `vaultd` | hachage de mot de passe stockable ; dérivation de longueur choisie ; enveloppe de clé |
 | à proposer | Ardoise | chiffrement des noms de fichiers (§3.2, construction à choisir) |

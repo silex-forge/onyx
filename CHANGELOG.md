@@ -1,5 +1,61 @@
 # Journal des versions d'Onyx
 
+## 0.7.1 — 2026-12-11 · « Les bords »
+
+Fin des corrections de la relecture adverse `onyx-review-1`. Aucun octet ni
+aucune interface ne change.
+
+- **M-6** : fuzzing à déformations de structure. `ed25519_verify` produit,
+  à côté des mutations quelconques, `S + kℓ` (k de 1 à 15), `R + T` (T de
+  torsion), `A + T`, les deux ensemble, `R` de petit ordre avec `S = 0`,
+  `R` encodé `y + p` : tout doit être refusé (comme la campagne
+  différentielle `p3d` du relecteur). `aead_open` déplace la frontière entre
+  données associées et chiffré, et greffe le chiffré d'un autre clair sous
+  la même clé et le même nonce sur l'étiquette d'origine. Une minute par
+  cible sans défaut.
+- **M-7** : le contrôle « aucun C » n'est plus seulement une liste noire :
+  aucune crate de l'arbre (hôte et cible nue, dépendances de développement
+  et de construction comprises) ne déclare `links`, et seules
+  `cpufeatures` 0.3.2, `curve25519-dalek` 5.1.0, `proc-macro2` 1.0.107 et
+  `quote` 1.0.47, relues (elles n'exécutent que `rustc`), ont un script de
+  construction ; toute autre, ou toute autre version, arrête `check.sh`
+  (contre-épreuve faite en retirant une crate de la liste).
+- **S-3** : `x86_64-unknown-uefi` plante comme la cible nue (SIGILL sur
+  `poly1305`, profils de test et optimisé). La garde couvre désormais toute
+  cible x86_64 sans SSE2 (`not(target_feature = "sse2")`), et `check.sh`
+  vérifie ses deux faces sur les deux cibles ; `rust-toolchain.toml`
+  installe `x86_64-unknown-uefi`.
+- **S-2** : la rétrogradation d'une clé hybride par retrait de sa moitié
+  post-quantique est écrite comme condition de la seconde moitié
+  (conception N5).
+- **S-4** : temps constant des moteurs portables lu, ni mesuré ni
+  désassemblé : dit tel quel (conception §5.7).
+- Reproductibilité : `check.sh` dit qu'elle ne vaut que pour un chemin
+  donné.
+- Mutations : `cargo mutants` ne mute plus `src/vecteurs/` (code de test
+  depuis 0.4.0) ; un mutant réel trouvé dans `fill_checked` (tirage de moins
+  de 16 octets rendu nul) est tué par un test qui compare chaque tirage à
+  celui de la source. Campagne complète : 153 mutants, 107 tués, 44 non
+  viables, 2 manqués, deux vrais trous de `draw` (`|=` devenu `&=` ou `^=` :
+  un bloc nul au-delà des 64 premiers octets passait, ou deux blocs nuls
+  s'annulaient), tués par `zero_chunks_past_the_paired_window_refused`.
+- **Porte de qualité qui compte ses résultats** (défaut trouvé chez Géode :
+  disque plein, porte « verte » avec 94 tests Miri sur 246). Miri, fuzzing
+  et lecture des fichiers de travail passent dans `scripts/porte.sh` :
+  Miri échoue si le nombre de tests verts n'est pas celui des tests listés
+  (disque plein, écriture refusée, test perdu), si la liste ne se lit pas ou
+  est vide ; le fuzzing échoue si `--list` échoue ou ne donne rien, et
+  attend chaque cible par son PID (aucun code de sortie perdu) ; aucun
+  fichier de travail n'est relu s'il n'est pas un fichier ordinaire d'au
+  plus 1 Mio. Les mutants d'effacement ne comptent un mutant tué que si un
+  test échoue (un échec de construction arrête tout, « rien n'est
+  conclu »), vérifient d'abord la version non mutée et restaurent les
+  sources par remplacement atomique.
+- `scripts/essai-porte.sh`, nouvelle étape de `check.sh` : faux `cargo` et
+  faux banc, écriture refusée par `chmod a-w`, 19 cas. Sur la porte
+  d'avant, 13 cas passent pour verts à tort ; sur la nouvelle, tous se
+  comportent comme attendu.
+
 ## 0.7.0 — 2026-12-11 · « La pile morte »
 
 Suite des corrections de la relecture adverse `onyx-review-1` :

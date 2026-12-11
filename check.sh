@@ -4,7 +4,9 @@
 # clients), effacement mesuré en profil optimisé et mutants d'effacement,
 # construction sans `std` et garde du plantage de rustc, absence de code C,
 # fuzzing court, Miri. Chaque étape vérifie ce qui existe. Construction
-# reproductible : Cargo.lock versionné, toute commande en `--locked`.
+# reproductible pour un chemin donné : Cargo.lock versionné, toute commande
+# en `--locked` ; deux dossiers différents donnent des `.rlib` différents
+# (chemins embarqués, aucun `--remap-path-prefix`).
 # Usage : ./check.sh                    (tout)
 #         ./check.sh --no-miri          (sans Miri, pour itérer vite)
 #         ./check.sh --miri-only [crate] (Miri seul, d'une crate ou de toutes)
@@ -36,6 +38,9 @@ MIRI_TOOLCHAIN="${MIRI_TOOLCHAIN:-nightly-2026-12-06}"
 MIRI_PACKAGES=(onyx-crypto)
 
 step() { printf '\n== %s\n' "$*"; }
+# Miri, fuzzing et fichiers de travail : voir scripts/porte.sh.
+# shellcheck source=scripts/porte.sh
+source scripts/porte.sh
 
 MODE="${1:-}"
 case "$MODE" in
@@ -105,16 +110,14 @@ if [[ "$MODE" != "--miri-only" ]]; then
     # demandent aucune. `cargo check` ne passe pas par LLVM : le refus se
     # vérifie sans déclencher le plantage. `RUSTFLAGS` remplace les options
     # de `.cargo/config.toml`.
-    step "garde : chaque famille n'exige que ses moteurs portables sur x86_64-unknown-none"
-    nostd=(--locked --quiet -p onyx-crypto --no-default-features --target x86_64-unknown-none
-        --target-dir target/garde)
+    step "garde : chaque famille n'exige que ses moteurs portables sur x86_64 sans SSE2 (none, uefi)"
     refused() {
         local features=$1 flags=$2 out
         if out="$(RUSTFLAGS="$flags" cargo check "${nostd[@]}" --features "$features" 2>&1)"; then
             echo "onyx-crypto [$features] se construit sans ses moteurs portables : la garde a disparu" >&2
             exit 1
         fi
-        if ! grep -q "($features) sur x86_64-unknown-none : moteurs portables exigés" <<<"$out"; then
+        if ! grep -q "($features) sur x86_64 sans SSE2 : moteurs portables exigés" <<<"$out"; then
             echo "échec inattendu de onyx-crypto [$features] sans moteurs portables :" >&2
             echo "$out" >&2
             exit 1
@@ -122,13 +125,19 @@ if [[ "$MODE" != "--miri-only" ]]; then
     }
     soft_aead='--cfg poly1305_backend="soft" --cfg chacha20_backend="soft"'
     soft_sign='--cfg curve25519_dalek_backend="serial"'
-    refused aead ""
-    refused aead "$soft_sign"
-    refused sign ""
-    refused sign "$soft_aead"
-    RUSTFLAGS="$soft_aead" cargo build "${nostd[@]}" --features aead
-    RUSTFLAGS="$soft_sign" cargo build "${nostd[@]}" --features sign
-    RUSTFLAGS="" cargo build "${nostd[@]}" --features hash,kdf,password,random
+    # x86_64-unknown-uefi (Galet) plante comme la cible nue (relecture S-3,
+    # vérifié en 0.7.1) : la garde la couvre aussi.
+    for bare in x86_64-unknown-none x86_64-unknown-uefi; do
+        nostd=(--locked --quiet -p onyx-crypto --no-default-features --target "$bare"
+            --target-dir target/garde)
+        refused aead ""
+        refused aead "$soft_sign"
+        refused sign ""
+        refused sign "$soft_aead"
+        RUSTFLAGS="$soft_aead" cargo build "${nostd[@]}" --features aead
+        RUSTFLAGS="$soft_sign" cargo build "${nostd[@]}" --features sign
+        RUSTFLAGS="" cargo build "${nostd[@]}" --features hash,kdf,password,random
+    done
 
     # Aucun code C (décision du 2026-12-11) : ni crate `*-sys`, ni liaison
     # FFI, ni outil de construction de C (`cc`, `cmake`, `bindgen`,
@@ -147,104 +156,60 @@ if [[ "$MODE" != "--miri-only" ]]; then
         fi
     done
 
+    # Liste noire complétée par deux contrôles positifs (relecture M-7) :
+    # aucune crate ne déclare `links` (lien vers une bibliothèque native), et
+    # seules les crates de la liste blanche, à leur version épinglée, ont un
+    # script de construction. Chacun a été lu : il n'exécute que `rustc`
+    # (version ou fonctions de la cible), aucun compilateur de C. Une version
+    # nouvelle doit être relue avant d'entrer dans la liste.
+    step "aucun lien natif, scripts de construction en liste blanche"
+    for target in "$host" x86_64-unknown-none; do
+        cargo tree --locked --workspace --all-features -e all --target "$target" \
+            --prefix none --format '{p}'
+    done | awk '$2 ~ /^v[0-9]/ && $3 !~ /^\(\// {print $1, substr($2, 2)}' | sort -u |
+        python3 -I -c '
+import glob, os, sys, tomllib
+allowed = {"cpufeatures 0.3.2", "curve25519-dalek 5.1.0", "proc-macro2 1.0.107", "quote 1.0.47"}
+home = os.environ.get("CARGO_HOME", os.path.expanduser("~/.cargo"))
+bad = []
+for line in sys.stdin:
+    name, version = line.split()
+    found = glob.glob(f"{home}/registry/src/*/{name}-{version}/Cargo.toml")
+    if not found:
+        bad.append(f"{name} {version} : source introuvable")
+        continue
+    package = tomllib.load(open(found[0], "rb"))["package"]
+    root = os.path.dirname(found[0])
+    build = package.get("build", "build.rs" if os.path.exists(f"{root}/build.rs") else False)
+    links = package.get("links")
+    if links:
+        bad.append(f"{name} {version} : links = {links}")
+    if build and f"{name} {version}" not in allowed:
+        bad.append(f"{name} {version} : script de construction hors liste blanche")
+if bad:
+    sys.exit("\n".join(bad))
+'
+
+    # La porte elle-même : chaque étape qui compte ses résultats échoue s'il
+    # en manque, et aucun fichier de travail suspect n'est relu.
+    step "essai de la porte (scripts/essai-porte.sh)"
+    bash scripts/essai-porte.sh
+
     # Fuzzing maison, déterministe : chaque cible tourne FUZZ_SECONDS
     # secondes, FUZZ_JOBS à la fois ; un échec affiche la graine du cas et
     # la commande qui le rejoue.
     if [[ -f crates/onyx-fuzz/src/main.rs && "${FUZZ_SECONDS:-20}" != "0" ]]; then
         step "fuzzing : ${FUZZ_SECONDS:-20} s par cible"
         cargo build --locked --release --quiet -p onyx-fuzz --bin onyx-fuzz
-        fuzz_jobs="${FUZZ_JOBS:-2}"
-        status=0
-        while IFS= read -r target; do
-            while (($(jobs -rp | wc -l) >= fuzz_jobs)); do
-                wait -n || status=1
-            done
-            (
-                ulimit -v "${FUZZ_MEMORY_KIB:-2097152}"
-                exec timeout "$((${FUZZ_SECONDS:-20} + 120))" \
-                    target/release/onyx-fuzz "$target" --seconds "${FUZZ_SECONDS:-20}"
-            ) &
-        done < <(target/release/onyx-fuzz --list)
-        while (($(jobs -rp | wc -l) > 0)); do
-            wait -n || status=1
-        done
-        if ((status != 0)); then
-            echo "fuzzing : au moins une cible a échoué" >&2
-            exit 1
-        fi
+        fuzz_all target/release/onyx-fuzz
     fi
 fi
-
-# Miri interprète sur un seul fil : chaque test passe dans son propre
-# processus, MIRI_JOBS à la fois, après une compilation commune ; un test
-# qui dépasse MIRI_TEST_SECONDS échoue.
-miri() {
-    export MIRIFLAGS="${MIRIFLAGS:-}"
-    local cargo=(cargo "+${MIRI_TOOLCHAIN}" miri test --locked --quiet --all-features)
-    local jobs="${MIRI_JOBS:-2}" limit="${MIRI_TEST_SECONDS:-600}"
-    local dir pkg t name target
-    # Journaux sous target/ (et non sous /tmp) : ils restent lisibles après
-    # la fin, jusqu'au passage suivant, même après un redémarrage.
-    local work="target/miri-check"
-    rm -rf "$work"
-    mkdir -p "$work"
-    : >"$work/list"
-    : >"$work/times"
-    for pkg in "${MIRI_PACKAGES[@]}"; do
-        "${cargo[@]}" -p "$pkg" --no-run
-    done
-    # Liste des tests : paquet, cible, nom.
-    for pkg in "${MIRI_PACKAGES[@]}"; do
-        dir="crates/$pkg/"
-        local targets=()
-        [[ -f "${dir}src/lib.rs" ]] && targets+=("--lib")
-        for t in "${dir}"tests/*.rs; do
-            [[ -f "$t" ]] && targets+=("--test=$(basename "$t" .rs)")
-        done
-        for target in "${targets[@]}"; do
-            "${cargo[@]}" -p "$pkg" "$target" -- --list --format terse 2>/dev/null \
-                | sed -n 's/: test$//p' \
-                | while IFS= read -r name; do
-                    printf '%s\t%s\t%s\n' "$pkg" "$target" "$name"
-                done >>"$work/list"
-        done
-    done
-    run_one() {
-        local start=$SECONDS log
-        log="$work/$(printf '%s' "$1$2$3" | tr -c 'A-Za-z0-9_' '_').log"
-        timeout "$limit" "${cargo[@]}" -p "$1" "$2" -- --exact "$3" >"$log" 2>&1 || {
-            echo "$1 $2 $3" >>"$work/failed"
-            return
-        }
-        echo "$((SECONDS - start)) s  $1 $2 $3" >>"$work/times"
-    }
-    echo "$(wc -l <"$work/list") tests sous Miri, $jobs à la fois, $limit s au plus chacun"
-    while IFS=$'\t' read -r pkg target name; do
-        while (($(jobs -rp | wc -l) >= jobs)); do
-            wait -n || true
-        done
-        run_one "$pkg" "$target" "$name" &
-    done <"$work/list"
-    wait
-    echo "Les plus lents :"
-    # sed lit toute l'entrée : avec head, sort pourrait mourir de SIGPIPE et
-    # pipefail ferait échouer le script alors que tout est vert.
-    sort -rn "$work/times" | sed -n 1,8p
-    if [[ -s "$work/failed" ]]; then
-        echo "Échecs sous Miri (ou plafond de durée dépassé) :" >&2
-        while IFS= read -r f; do
-            echo "--- $f" >&2
-            tail -n 40 "$work/$(printf '%s' "${f// /}" | tr -c 'A-Za-z0-9_' '_').log" >&2 || true
-        done <"$work/failed"
-        return 1
-    fi
-}
 
 if [[ "$MODE" == "--no-miri" ]]; then
     step "Miri sauté (--no-miri)"
 elif cargo "+${MIRI_TOOLCHAIN}" miri --version >/dev/null 2>&1; then
     step "cargo +${MIRI_TOOLCHAIN} miri test (un processus par test)"
-    miri
+    miri_all
 elif [[ "${REQUIRE_MIRI:-0}" == "1" || "$MODE" == "--miri-only" ]]; then
     echo "Miri absent pour ${MIRI_TOOLCHAIN} alors qu'il est exigé" >&2
     exit 1

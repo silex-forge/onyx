@@ -2,4 +2,7 @@
 # fuzzing jugent aussi chaque mutant : tous les tests de l'espace de travail
 # tournent.
 examine_globs = ["crates/onyx-crypto/src/**"]
+# Les vecteurs rejoués dans la crate (`src/vecteurs/`, construction de test
+# seulement depuis 0.4.0) sont du code de test : on ne les mute pas.
+exclude_globs = ["crates/onyx-crypto/src/vecteurs/**"]
 test_workspace = true

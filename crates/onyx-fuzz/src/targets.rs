@@ -105,15 +105,41 @@ fn aead_open(rng: &mut Rng) -> Result<Verdict, String> {
     }
     let (mut k2, mut n2, mut a2, mut s2) =
         (key.to_vec(), nonce.to_vec(), aad.clone(), sealed.clone());
-    match rng.below(6) {
+    match rng.below(8) {
         0 => mutate(rng, &mut s2),
         1 => mutate(rng, &mut n2),
         2 => mutate(rng, &mut a2),
         3 => mutate(rng, &mut k2),
         4 => {}
-        _ => {
+        5 => {
             let len = rng.index(64);
             s2 = rng.bytes(len);
+        }
+        6 => {
+            // Frontière déplacée (relecture M-6) : un octet passe des
+            // données associées au chiffré, ou l'inverse.
+            if rng.one_in(2) {
+                if let Some(b) = a2.pop() {
+                    s2.insert(0, b);
+                }
+            } else if !s2.is_empty() {
+                a2.push(s2.remove(0));
+            }
+        }
+        _ => {
+            // Greffe : le chiffré d'un autre clair, sous la même clé et le
+            // même nonce, avec l'étiquette de celui-ci (ou l'inverse).
+            let other_len = rng.index(512);
+            let other = rng.bytes(other_len);
+            if let Ok(n) = aead::Nonce::random(&mut Exact(Some(&nonce)))
+                && let Ok(grafted) = aead::seal(&Key32::from_bytes(key), n, &aad, &other)
+            {
+                let cut = grafted.len().saturating_sub(aead::TAG_LEN);
+                let tag_at = s2.len().saturating_sub(aead::TAG_LEN);
+                let mut spliced = grafted.get(..cut).unwrap_or(&[]).to_vec();
+                spliced.extend_from_slice(s2.get(tag_at..).unwrap_or(&[]));
+                s2 = spliced;
+            }
         }
     }
     let k2: [u8; 32] = fixed(&k2);
@@ -280,11 +306,18 @@ fn ed25519_verify(rng: &mut Rng) -> Result<Verdict, String> {
     let signature = *signer.sign(&Domain::new(label), &message).ed25519();
     let (mut k2, mut m2, mut s2, mut l2) =
         (public.to_vec(), message.clone(), signature.to_vec(), label);
-    match rng.below(5) {
+    match rng.below(7) {
         0 => mutate(rng, &mut s2),
         1 => mutate(rng, &mut m2),
         2 => mutate(rng, &mut k2),
         3 => l2 = rng.pick(LABELS, b"o"),
+        4 | 5 => {
+            // Déformations de structure (relecture M-6) : ce qu'un
+            // vérificateur laxiste accepterait.
+            let (k, sig) = deform(rng, &public, &signature);
+            k2 = k.to_vec();
+            s2 = sig.to_vec();
+        }
         _ => {}
     }
     let k2: [u8; 32] = fixed(&k2);
@@ -304,6 +337,73 @@ fn ed25519_verify(rng: &mut Rng) -> Result<Verdict, String> {
         (Ok(()), true) => Ok(Verdict::Accepted),
         (Err(CryptoError::Signature), false) => Ok(Verdict::Refused("Signature".into())),
         (result, _) => Err(format!("{result:?}, entrées intactes : {unchanged}")),
+    }
+}
+
+/// Ordre ℓ du sous-groupe premier, petit-boutiste.
+const ELL: [u8; 32] = [
+    0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
+];
+
+/// `a + k·ℓ` sur 32 octets petit-boutistes, s'il tient.
+fn add_ell(a: &[u8], k: u16) -> Option<[u8; 32]> {
+    let mut out = [0u8; 32];
+    let mut carry = 0u32;
+    for ((o, x), l) in out.iter_mut().zip(a).zip(ELL) {
+        let sum = u32::from(*x)
+            .checked_add(u32::from(l).checked_mul(u32::from(k))?)?
+            .checked_add(carry)?;
+        *o = sum.to_le_bytes()[0];
+        carry = sum >> 8;
+    }
+    (carry == 0).then_some(out)
+}
+
+/// Une déformation de structure d'une signature honnête, ou de sa clé :
+/// `S + kℓ`, `R + T` (T de torsion), `A + T`, `A + T` et `R + T` ensemble,
+/// `R` de petit ordre avec `S = 0`, `R` encodé `y + p` (non canonique).
+// Opérations du groupe de la courbe (`+`) : pas d'entiers qui débordent.
+#[allow(clippy::arithmetic_side_effects)]
+fn deform(rng: &mut Rng, public: &[u8; 32], signature: &[u8; 64]) -> ([u8; 32], [u8; 64]) {
+    let torsion = rng.pick(EIGHT_TORSION.get(1..).unwrap_or(&[]), EIGHT_TORSION[1]);
+    let r_bytes: [u8; 32] = fixed(signature.get(..32).unwrap_or(&[]));
+    let s_bytes = signature.get(32..).unwrap_or(&[]);
+    let (Some(r), Some(a)) = (
+        CompressedEdwardsY(r_bytes).decompress(),
+        CompressedEdwardsY(*public).decompress(),
+    ) else {
+        return (*public, *signature);
+    };
+    let with_r = |r: [u8; 32], s: &[u8]| -> [u8; 64] {
+        let mut out = [0u8; 64];
+        for (o, b) in out.iter_mut().zip(r.iter().chain(s)) {
+            *o = *b;
+        }
+        out
+    };
+    let r_twisted = (r + torsion).compress().to_bytes();
+    let a_twisted = (a + torsion).compress().to_bytes();
+    match rng.below(6) {
+        0 => {
+            let k = u16::try_from(rng.below(15)).unwrap_or(0).saturating_add(1);
+            match add_ell(s_bytes, k) {
+                Some(s) => (*public, with_r(r_bytes, &s)),
+                None => (*public, with_r(r_twisted, s_bytes)),
+            }
+        }
+        1 => (*public, with_r(r_twisted, s_bytes)),
+        2 => (a_twisted, *signature),
+        3 => (a_twisted, with_r(r_twisted, s_bytes)),
+        4 => (*public, with_r(torsion.compress().to_bytes(), &[0; 32])),
+        _ => {
+            // R encodé `y + p` (non canonique) pour y = 0 ou 1, points de
+            // petit ordre : un décodeur laxiste le lirait.
+            let mut y_plus_p = [0xffu8; 32];
+            y_plus_p[0] = 0xedu8.wrapping_add(u8::from(rng.one_in(2)));
+            y_plus_p[31] = if rng.one_in(2) { 0x7f } else { 0xff };
+            (*public, with_r(y_plus_p, s_bytes))
+        }
     }
 }
 

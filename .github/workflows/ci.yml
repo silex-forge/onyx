@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # Sans argument, rustup installe la chaîne de rust-toolchain.toml
-      # (1.96.0, rustfmt, clippy, cible x86_64-unknown-none).
+      # (1.96.0, rustfmt, clippy, cibles x86_64-unknown-none et x86_64-unknown-uefi).
       - name: Chaîne de rust-toolchain.toml
         run: rustup toolchain install
       - name: Cache Cargo
