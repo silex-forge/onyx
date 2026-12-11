@@ -9,7 +9,7 @@ pub enum CryptoError {
     /// Étiquette AEAD fausse : chiffré, nonce, données associées ou clé
     /// modifiés, ou chiffré plus court que l'étiquette.
     Authentication,
-    /// Paramètres d'Argon2id hors des bornes du format (§2.3).
+    /// Paramètres d’Argon2id hors des bornes d’Onyx.
     KdfParams,
     /// Argon2id a échoué (mémoire refusée, entrée trop longue).
     Argon2,

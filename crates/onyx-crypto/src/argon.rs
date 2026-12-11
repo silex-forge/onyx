@@ -1,11 +1,12 @@
-//! Argon2id v0x13 (RFC 9106), par `argon2` — **jamais audité** (format §4,
-//! Q1 tranchée : écart assumé, audit avant toute 1.0).
+//! Argon2id v0x13 (RFC 9106), par `argon2` — **jamais audité** (écart
+//! assumé, audit exigé avant toute 1.0).
 
 use argon2::{Algorithm, Argon2, AssociatedData, ParamsBuilder, Version};
 
 use crate::{CryptoError, Key32, kdf::scrub_stack};
 
-/// Mémoire minimale, en Kio (64 Mio, format §2.3).
+/// Mémoire minimale, en Kio (64 Mio : plancher d’Onyx pour toute dérivation
+/// de mot de passe).
 pub const M_KIB_MIN: u32 = 65_536;
 /// Mémoire maximale, en Kio (1 Gio).
 pub const M_KIB_MAX: u32 = 1_048_576;
@@ -18,7 +19,7 @@ pub const P_MIN: u32 = 1;
 /// Voies maximales.
 pub const P_MAX: u32 = 16;
 
-/// Paramètres d'Argon2id, toujours dans les bornes du format.
+/// Paramètres d’Argon2id, toujours dans les bornes d’Onyx.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KdfParams {
     m_kib: u32,
@@ -27,7 +28,7 @@ pub struct KdfParams {
 }
 
 impl KdfParams {
-    /// Défaut du coffre renforcé et de l'export : 256 Mio, t = 3, p = 4.
+    /// Défaut recommandé : 256 Mio, t = 3, p = 4.
     pub const DEFAULT: Self = Self {
         m_kib: 262_144,
         t: 3,

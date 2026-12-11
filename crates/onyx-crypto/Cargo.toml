@@ -1,6 +1,6 @@
 [package]
-name = "obsidienne-crypto"
-description = "Enveloppes fines des primitives cryptographiques d'Obsidienne, types secrets, hiérarchie de clés"
+name = "onyx-crypto"
+description = "Onyx : enveloppes sûres des primitives cryptographiques de Silex (Argon2id, XChaCha20-Poly1305, HKDF, SHA-256), types secrets"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,35 +1,90 @@
 //! XChaCha20-Poly1305 (draft-irtf-cfrg-xchacha-03), par `chacha20poly1305`.
-//! Format du chiffré : chiffré ‖ étiquette de 16 octets (format §3.5).
+//! Chiffré rendu : chiffré ‖ étiquette de 16 octets.
+//!
+//! Réutiliser un nonce sous une même clé est impossible par construction :
+//! un [`Nonce`] ne naît que de 24 octets d'aléa, ne se copie ni ne se
+//! clone, et [`seal`] le consomme. Ses octets se lisent avant le
+//! chiffrement, pour que l'appelant les écrive dans ses données associées.
+//!
+//! ```
+//! # use onyx_crypto::{aead, Key32, RandomError, RandomSource};
+//! # struct Test; impl RandomSource for Test {
+//! #     fn fill(&mut self, o: &mut [u8]) -> Result<(), RandomError> { o.fill(1); Ok(()) } }
+//! let key = Key32::from_bytes([0; 32]);
+//! let n = aead::Nonce::random(&mut Test)?;
+//! let bytes = *n.bytes();
+//! let sealed = aead::seal(&key, n, b"aad", b"vecteur de test")?;
+//! assert_eq!(aead::open(&key, &bytes, b"aad", &sealed)?.expose(), b"vecteur de test");
+//! # Ok::<(), onyx_crypto::CryptoError>(())
+//! ```
+//!
+//! Le même nonce une seconde fois ne compile pas :
+//!
+//! ```compile_fail,E0382
+//! # use onyx_crypto::{aead, Key32, RandomError, RandomSource};
+//! # struct Test; impl RandomSource for Test {
+//! #     fn fill(&mut self, o: &mut [u8]) -> Result<(), RandomError> { o.fill(1); Ok(()) } }
+//! let key = Key32::from_bytes([0; 32]);
+//! let n = aead::Nonce::random(&mut Test)?;
+//! let _ = aead::seal(&key, n, b"", b"a")?;
+//! let _ = aead::seal(&key, n, b"", b"b")?;
+//! # Ok::<(), onyx_crypto::CryptoError>(())
+//! ```
 
 use alloc::vec::Vec;
 use chacha20poly1305::aead::AeadInOut;
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Tag, XChaCha20Poly1305, XNonce};
+use core::fmt;
 
-use crate::{CryptoError, Key32, SecretBytes, kdf::scrub_stack};
+use crate::{CryptoError, Key32, RandomSource, SecretBytes, kdf::scrub_stack};
 
 /// Longueur d'un nonce.
 pub const NONCE_LEN: usize = 24;
 /// Longueur de l'étiquette.
 pub const TAG_LEN: usize = 16;
 
+/// Nonce de chiffrement à usage unique, tiré de l'aléa.
+pub struct Nonce([u8; NONCE_LEN]);
+
+impl Nonce {
+    /// Nonce de 24 octets tirés de `rng` (192 bits : une collision entre
+    /// nonces aléatoires est négligeable même après 2^64 messages).
+    ///
+    /// # Errors
+    /// [`CryptoError::Random`] si la source refuse.
+    pub fn random(rng: &mut dyn RandomSource) -> Result<Self, CryptoError> {
+        let mut n = [0u8; NONCE_LEN];
+        rng.fill(&mut n).map_err(|_| CryptoError::Random)?;
+        Ok(Self(n))
+    }
+
+    /// Octets du nonce, à écrire à côté du chiffré.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8; NONCE_LEN] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Nonce {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Nonce(…)")
+    }
+}
+
 fn cipher(key: &Key32) -> XChaCha20Poly1305 {
     XChaCha20Poly1305::new(&(*key.expose()).into())
 }
 
-/// Chiffre `plain` sous `key` ; rend `chiffré ‖ étiquette`.
+/// Chiffre `plain` sous `key` avec `nonce`, consommé ; rend
+/// `chiffré ‖ étiquette`.
 ///
 /// # Errors
 /// [`CryptoError::Length`] si le clair dépasse ce que l'AEAD accepte.
-pub fn seal(
-    key: &Key32,
-    nonce: &[u8; NONCE_LEN],
-    aad: &[u8],
-    plain: &[u8],
-) -> Result<Vec<u8>, CryptoError> {
+pub fn seal(key: &Key32, nonce: Nonce, aad: &[u8], plain: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let mut out = Vec::with_capacity(plain.len().saturating_add(TAG_LEN));
     out.extend_from_slice(plain);
     let tag =
-        cipher(key).encrypt_inout_detached(&XNonce::from(*nonce), aad, out.as_mut_slice().into());
+        cipher(key).encrypt_inout_detached(&XNonce::from(nonce.0), aad, out.as_mut_slice().into());
     scrub_stack();
     let tag = tag.map_err(|_| CryptoError::Length)?;
     out.extend_from_slice(&tag);
@@ -67,7 +122,7 @@ pub fn open(
 }
 
 /// ChaCha20-Poly1305 à nonce de 12 octets, pour rejouer le vecteur de la
-/// RFC 8439 §2.8.2 seulement (le coffre n'emploie que XChaCha20).
+/// RFC 8439 §2.8.2 seulement (Onyx n'offre que XChaCha20).
 #[doc(hidden)]
 #[must_use]
 pub fn chacha20poly1305_for_vectors(

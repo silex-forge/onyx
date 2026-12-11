@@ -3,7 +3,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-use obsidienne_crypto::{Key32, SecretBytes};
+use onyx_crypto::{Key32, SecretBytes};
 
 #[test]
 fn debug_shows_only_the_shape() {
@@ -29,7 +29,7 @@ fn accessors() {
 
 #[test]
 fn errors_are_described_in_french() {
-    use obsidienne_crypto::{CryptoError, RandomError};
+    use onyx_crypto::{CryptoError, RandomError};
     assert_eq!(RandomError.to_string(), "aléa indisponible");
     for (e, text) in [
         (CryptoError::Authentication, "authentification refusée"),

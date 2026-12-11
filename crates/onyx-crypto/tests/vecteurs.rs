@@ -13,9 +13,27 @@
     clippy::cast_possible_truncation
 )]
 
-use obsidienne_crypto::{
-    CryptoError, KdfParams, Key32, aead, argon, hkdf_sha256_for_vectors, hkdf_sha512,
+use onyx_crypto::{
+    CryptoError, Domain, KdfParams, Key32, RandomError, RandomSource, aead, argon,
+    hkdf_sha256_for_vectors, hkdf_sha512,
 };
+
+/// Source qui rend exactement ces octets (le nonce d'un vecteur officiel).
+struct Exact(Vec<u8>);
+
+impl RandomSource for Exact {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), RandomError> {
+        if self.0.len() != out.len() {
+            return Err(RandomError);
+        }
+        out.copy_from_slice(&self.0);
+        Ok(())
+    }
+}
+
+fn nonce_of(bytes: &[u8]) -> aead::Nonce {
+    aead::Nonce::random(&mut Exact(bytes.to_vec())).unwrap()
+}
 
 fn hex(s: &str) -> Vec<u8> {
     let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
@@ -53,7 +71,7 @@ const XSEALED: &str = "bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c2
 #[test]
 fn xchacha_draft_a31_seal_and_open() {
     let nonce: [u8; 24] = hex(XNONCE).try_into().unwrap();
-    let sealed = aead::seal(&key(KEY), &nonce, &hex(AAD), &hex(PLAIN)).unwrap();
+    let sealed = aead::seal(&key(KEY), nonce_of(&nonce), &hex(AAD), &hex(PLAIN)).unwrap();
     assert_eq!(sealed, hex(XSEALED));
     let opened = aead::open(&key(KEY), &nonce, &hex(AAD), &sealed).unwrap();
     assert_eq!(opened.expose(), hex(PLAIN).as_slice());
@@ -108,7 +126,7 @@ fn xchacha_short_input_is_refused_without_panic() {
         );
     }
     // Chiffré vide (seulement l'étiquette) : valide si l'étiquette l'est.
-    let sealed = aead::seal(&key(KEY), &nonce, b"aad", b"").unwrap();
+    let sealed = aead::seal(&key(KEY), nonce_of(&nonce), b"aad", b"").unwrap();
     assert_eq!(sealed.len(), aead::TAG_LEN);
     assert!(
         aead::open(&key(KEY), &nonce, b"aad", &sealed)
@@ -158,11 +176,23 @@ fn rfc5869_through_the_same_crate() {
 
 #[test]
 fn hkdf_sha512_parts_equal_concatenation() {
-    let a = hkdf_sha512(b"sel", &[b"ab", b"cd"], &[b"in", b"fo"]).unwrap();
-    let b = hkdf_sha512(b"sel", &[b"abcd"], &[b"info"]).unwrap();
+    let d = Domain::new(b"in");
+    let a = hkdf_sha512(&d, b"sel", &[b"ab", b"cd"], &[b"f", b"o"]).unwrap();
+    let b = hkdf_sha512(&Domain::new(b"info"), b"sel", &[b"abcd"], &[]).unwrap();
     assert_eq!(a.expose(), b.expose());
-    let c = hkdf_sha512(b"sel", &[b"abcd"], &[b"infp"]).unwrap();
+    let c = hkdf_sha512(&Domain::new(b"infp"), b"sel", &[b"abcd"], &[]).unwrap();
     assert_ne!(a.expose(), c.expose());
+}
+
+#[test]
+fn hkdf_sha512_context_parts_bounded() {
+    let d = Domain::new(b"d");
+    let parts: [&[u8]; 8] = [b"x"; 8];
+    assert!(hkdf_sha512(&d, b"", &[b"k"], &parts[..7]).is_ok());
+    assert_eq!(
+        hkdf_sha512(&d, b"", &[b"k"], &parts).err(),
+        Some(CryptoError::Length)
+    );
 }
 
 #[test]
@@ -187,7 +217,7 @@ fn rfc9106_argon2id() {
 
 #[test]
 fn kdf_params_bounds() {
-    use obsidienne_crypto::argon::{M_KIB_MAX, M_KIB_MIN, P_MAX, P_MIN, T_MAX, T_MIN};
+    use onyx_crypto::argon::{M_KIB_MAX, M_KIB_MIN, P_MAX, P_MIN, T_MAX, T_MIN};
     assert!(KdfParams::new(M_KIB_MIN, T_MIN, P_MIN).is_ok());
     assert!(KdfParams::new(M_KIB_MAX, T_MAX, P_MAX).is_ok());
     for (m, t, p) in [

@@ -20,7 +20,7 @@ use std::mem::MaybeUninit;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use obsidienne_crypto::{Key32, SecretBytes, hkdf_sha512};
+use onyx_crypto::{Domain, Key32, SecretBytes, hkdf_sha512};
 
 /// Motif reconnaissable : 32 octets qu'aucun autre bloc ne contient.
 const MARK: u8 = 0xa7;
@@ -116,10 +116,10 @@ fn derive_raw(out: &mut [u8; 32]) {
     hk.expand(INFO, out).unwrap();
 }
 
-/// Dérivation par Obsidienne (`hkdf_sha512`, qui balaie la pile).
+/// Dérivation par Onyx (`hkdf_sha512`, qui balaie la pile).
 #[inline(never)]
 fn derive_ours(out: &mut [u8; 32]) {
-    let key = hkdf_sha512(SALT, &[IKM], &[INFO]).unwrap();
+    let key = hkdf_sha512(&Domain::new(INFO), SALT, &[IKM], &[]).unwrap();
     out.copy_from_slice(key.expose());
 }
 

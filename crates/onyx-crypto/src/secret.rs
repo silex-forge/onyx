@@ -7,7 +7,12 @@ use zeroize::Zeroize;
 
 use crate::{CryptoError, RandomSource};
 
-/// Clé de 32 octets.
+/// Clé de 32 octets. Ni `Clone` ni `Copy` :
+///
+/// ```compile_fail,E0599
+/// let k = onyx_crypto::Key32::from_bytes([0; 32]);
+/// let copie = k.clone();
+/// ```
 pub struct Key32([u8; 32]);
 
 impl Key32 {
