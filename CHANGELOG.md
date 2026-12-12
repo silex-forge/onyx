@@ -4,6 +4,91 @@
 > de HKDF est encadré et **toutes les clés dérivées par `hkdf_sha512`
 > changent** (comme en 0.4.0). Voir l'entrée 0.11.0.
 
+## 0.13.0 — 2026-12-12 · « La porte à l'épreuve »
+
+Seconde relecture adverse, constats importants **N-B** et **N-C**, **M-7**
+(incomplet), **N-12** et **N-13**. Aucun octet, aucune interface ne change :
+c'est la porte de qualité qui est corrigée. Avec cette version, tous les
+constats de la seconde relecture sont traités (0.8.0 à 0.13.0).
+
+- **N-B et M-7, le défaut** : le contrôle « aucun C » écartait de l'examen
+  toute crate locale (membre de l'espace de travail, dépendance par chemin)
+  par un filtre sur son chemin, et sa liste noire ne regardait que des noms.
+  La preuve du relecteur ajoutait une crate locale dont le `build.rs` lance
+  `gcc` et `ar` sans la crate `cc`, avec un bloc `extern "C"` : le code C
+  était compilé et exécuté, et le contrôle restait vert. Sa première étape
+  passait aussi au vert quand `cargo tree` échouait.
+- **La correction** : `scripts/aucun-c.py` remplace les deux étapes de
+  `check.sh`. Pour l'hôte et pour `x86_64-unknown-none`, il examine chaque
+  crate de l'arbre (`cargo metadata`, `cargo tree -e normal,build,dev`),
+  **locale ou non** : nom d'une liaison ou d'un outil de construction de C,
+  clé `links`, script de construction (liste blanche à version épinglée
+  pour le registre ; **jamais** pour une crate locale), macro procédurale
+  locale, bloc `extern` de fonctions étrangères, attribut `#[link]`,
+  fichier de C, d'assembleur ou d'objet. Tout échec de `cargo` arrête le
+  contrôle en erreur. Sur l'arbre réel : 37 crates examinées, dont 2
+  locales.
+- **N-C, l'essai de la porte, le défaut** : `essai-porte.sh` n'écrivait
+  jamais un mutant (son faux `cargo` échouait dès la version non mutée) ;
+  le défaut d'origine, « un échec de construction compté comme tué »,
+  réintroduit, le laissait vert. Quatre mutants de `porte.sh` sur onze lui
+  échappaient (liste Miri en partie illisible, lien symbolique admis par
+  `work_file`, `work_file` retiré de la liste et des échecs).
+- **La correction** : l'essai lance le vrai `scripts/mutants.py` sur une
+  copie factice, avec un faux `cargo` qui reconnaît la source mutée : un
+  mutant tué, un mutant qui ne se construit pas (ce n'est **pas** un mutant
+  tué : l'essai l'exige), un disque plein, un survivant, un compte de
+  résultats faux, une base qui ne se construit jamais ; puis il vérifie
+  que les sources sont intactes. Miri est joué sur six faux tests, avec
+  liste liée, échecs liés, liste en partie illisible, tests ignorés. Le
+  contrôle « aucun C » est joué sur dix dépôts factices (propre, `build.rs`
+  qui lance `gcc`, script de construction renommé d'un membre, dépendance
+  de construction par chemin qui déclare `links`, bloc `extern`, `#[link]`,
+  fichier `.c`, macro procédurale locale, `cargo tree` en échec, verrou
+  absent). 44 cas, tous comme attendu.
+- **Les mutants de la porte** : `scripts/mutants-porte.py`, nouvelle étape
+  de `check.sh`, mute `porte.sh`, `mutants.py` et `aucun-c.py` (28 mutants,
+  dont les quatre du relecteur et le défaut N-B lui-même) et exige que
+  l'essai échoue sur chacun : 28 vus sur 28. En l'écrivant, trois trous de
+  l'essai ont été trouvés et fermés (une fonction de la porte qui sortait
+  emportait l'essai ; une liste de cibles de fuzzing vide ; un test ignoré
+  sans aucune justification au fichier).
+- **N-C, Miri, le défaut** : `miri_all` comptait un test **ignoré** comme
+  vert. Le « 67 tests verts sur 67 » de 0.7.1 valait 65 exécutés et 2
+  ignorés. **La correction** : la porte lit la ligne de résultat de chaque
+  test, compte à part exécutés et ignorés, les affiche (« N tests exécutés
+  et verts, K ignorés et justifiés, sur E listés »), et échoue sur un
+  ignoré sans raison écrite dans `scripts/miri-ignores.txt` comme sur une
+  raison sans test ignoré. Deux tests y sont justifiés, tous deux joués
+  hors Miri à chaque passage : `argon2id_like_the_c_reference` (Argon2id à
+  64 Mio et plus) et `fips180_sha256_million_a` (un million d'octets).
+- **N-12** : quatorze des 64 combinaisons de fonctionnalités avertissaient
+  sans échouer, et `check.sh` n'en jouait que dix. La cause (une source de
+  test inemployée) est partie en 0.8.0 ; `check.sh` passe désormais les 64
+  sous `clippy --all-targets -D warnings`, en plus des dix qu'il construit
+  et teste.
+- **N-13** : le rapport disait que l'essai « tourne entièrement sous
+  `lourd` » ; il héritait du plafond de qui le lançait. L'essai se plafonne
+  lui-même en mémoire virtuelle (`ulimit -v`, 4 Gio par défaut).
+- **Intégration continue** : délais portés à 90 minutes (porte) et 45
+  minutes (Miri), les mutants et les 64 combinaisons s'y ajoutant.
+- **Ce qui reste vrai et écrit** : aucun audit publié de cette couche ni de
+  l'assemblage ; l'essai prouve ce que ses cas jouent, pas davantage ; le
+  contrôle « aucun C » vaut pour l'hôte x86_64 et `x86_64-unknown-none`
+  (sur aarch64, `cpufeatures` tire `libc`).
+
+### Ce que les clients doivent changer
+
+- **Obsidienne, Géode** : aucun changement de code pour cette version ;
+  épingler la révision du tag `v0.13.0`. Les ruptures à reprendre sont
+  celles de 0.8.0 (`Generator`, `EntropySource`), 0.9.0 (`KdfParams::new`
+  seul, plafonds 256 Mio, 4 passes, 4 voies), 0.11.0 (octets de HKDF,
+  `Domain::new`, `EmptyKeyMaterial`) et 0.12.0 (48 Kio de pile par
+  opération).
+- **Les dépôts qui recopient le contrôle « aucun C »** : reprendre
+  `scripts/aucun-c.py` ; l'ancien contrôle n'examinait jamais une
+  dépendance par chemin.
+
 ## 0.12.0 — 2026-12-12 · « La zone mesurée »
 
 Seconde relecture adverse, constats **M-9** (incomplet) et **N-10**, et les

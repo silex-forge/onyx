@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Porte de qualité d'Onyx : documents, format, lints, tests, documentation,
 # chaque combinaison de fonctionnalités (familles seules, toutes, celles des
-# clients), effacement mesuré en profil optimisé et mutants d'effacement,
-# construction sans `std` et garde du plantage de rustc, absence de code C,
-# fuzzing court, Miri. Chaque étape vérifie ce qui existe. Construction
+# clients, puis les 64 pour clippy), effacement mesuré en profil optimisé et
+# mutants écrits à la main, construction sans `std` et garde du plantage de
+# rustc, absence de code C, essai de la porte elle-même, fuzzing court, Miri. Chaque étape vérifie ce qui existe. Construction
 # reproductible pour un chemin donné : Cargo.lock versionné, toute commande
 # en `--locked` ; deux dossiers différents donnent des `.rlib` différents
 # (chemins embarqués, aucun `--remap-path-prefix`).
@@ -15,8 +15,8 @@
 # Miri, 2 processus à la fois (MIRI_JOBS), chaque test plafonné à
 # MIRI_TEST_SECONDS secondes (600 par défaut) ; fuzzing, FUZZ_SECONDS
 # secondes par cible (20 par défaut, 0 pour sauter), FUZZ_JOBS cibles à la
-# fois (2 par défaut) ; MUTANTS_EFFACEMENT=0 saute les mutants
-# d'effacement (une vingtaine de compilations).
+# fois (2 par défaut) ; MUTANTS=0 saute les mutants écrits à la main (une
+# centaine de compilations).
 # Sur une machine partagée, lancer dans un cgroup à mémoire plafonnée
 # (cœurs réservés, sans swap) : un défaut d'allocation tue alors ce seul
 # processus. Le fuzzing tourne en plus sous `ulimit -v` (FUZZ_MEMORY_KIB,
@@ -71,7 +71,7 @@ if [[ "$MODE" != "--miri-only" ]]; then
     cargo test --locked --release -p onyx-crypto --all-features \
         --test effacement --test argon_memoire -- --test-threads=1
 
-    if [[ "${MUTANTS_EFFACEMENT:-1}" != "0" ]]; then
+    if [[ "${MUTANTS:-1}" != "0" ]]; then
         step "mutants écrits à la main (scripts/mutants.py)"
         python3 -I scripts/mutants.py
     fi
@@ -101,6 +101,24 @@ if [[ "$MODE" != "--miri-only" ]]; then
         RUSTDOCFLAGS="-D warnings" cargo doc "${one[@]}" --no-deps --quiet
         cargo build "${one[@]}" --quiet --target x86_64-unknown-none
     done
+
+    # Les 64 combinaisons des six familles passent `clippy -D warnings`, code
+    # de test compris (relecture N-12 : quatorze avertissaient, que les dix
+    # combinaisons ci-dessus ne jouaient pas).
+    step "les 64 combinaisons de fonctionnalités : clippy -D warnings"
+    families=(hash kdf password random aead sign)
+    for ((mask = 0; mask < 64; mask++)); do
+        features=""
+        for ((bit = 0; bit < 6; bit++)); do
+            if (((mask >> bit) & 1)); then features+="${features:+,}${families[bit]}"; fi
+        done
+        cargo clippy --locked --quiet -p onyx-crypto --no-default-features \
+            --features "$features" --all-targets -- -D warnings || {
+            echo "clippy refuse la combinaison [${features:-socle seul}]" >&2
+            exit 1
+        }
+    done
+    echo "64 combinaisons sur 64 sans avertissement"
 
     # Garde du plantage de rustc 1.96.0 (SIGILL sur `poly1305` AVX2 et sur
     # le dorsal vectoriel de `curve25519-dalek` pour x86_64-unknown-none) :
@@ -144,61 +162,27 @@ if [[ "$MODE" != "--miri-only" ]]; then
         RUSTFLAGS="" cargo build "${nostd[@]}" --features hash,kdf,password
     done
 
-    # Aucun code C (décision du 2026-12-11) : ni crate `*-sys`, ni liaison
-    # FFI, ni outil de construction de C (`cc`, `cmake`, `bindgen`,
-    # `pkg-config`), dépendances de développement et de construction
-    # comprises, pour l'hôte et pour la cible sans `std`. La vérification
-    # croisée passe par les vecteurs versés dans tests/vecteurs/.
-    step "aucun code C dans l'arbre de dépendances"
-    host="$(rustc -vV | sed -n 's/^host: //p')"
-    for target in "$host" x86_64-unknown-none; do
-        bad="$(cargo tree --locked --workspace --all-features -e all --target "$target" \
-            --prefix none --format '{p}' | awk '{print $1}' | sort -u |
-            grep -E -- '-sys$|^(cc|cmake|bindgen|pkg-config|libc|vcpkg|openssl|autocfg-c)$' || true)"
-        if [[ -n "$bad" ]]; then
-            echo "code C ou FFI dans l'arbre pour $target : $bad" >&2
-            exit 1
-        fi
-    done
-
-    # Liste noire complétée par deux contrôles positifs (relecture M-7) :
-    # aucune crate ne déclare `links` (lien vers une bibliothèque native), et
-    # seules les crates de la liste blanche, à leur version épinglée, ont un
-    # script de construction. Chacun a été lu : il n'exécute que `rustc`
-    # (version ou fonctions de la cible), aucun compilateur de C. Une version
-    # nouvelle doit être relue avant d'entrer dans la liste.
-    step "aucun lien natif, scripts de construction en liste blanche"
-    for target in "$host" x86_64-unknown-none; do
-        cargo tree --locked --workspace --all-features -e all --target "$target" \
-            --prefix none --format '{p}'
-    done | awk '$2 ~ /^v[0-9]/ && $3 !~ /^\(\// {print $1, substr($2, 2)}' | sort -u |
-        python3 -I -c '
-import glob, os, sys, tomllib
-allowed = {"cpufeatures 0.3.2", "curve25519-dalek 5.1.0", "proc-macro2 1.0.107", "quote 1.0.47"}
-home = os.environ.get("CARGO_HOME", os.path.expanduser("~/.cargo"))
-bad = []
-for line in sys.stdin:
-    name, version = line.split()
-    found = glob.glob(f"{home}/registry/src/*/{name}-{version}/Cargo.toml")
-    if not found:
-        bad.append(f"{name} {version} : source introuvable")
-        continue
-    package = tomllib.load(open(found[0], "rb"))["package"]
-    root = os.path.dirname(found[0])
-    build = package.get("build", "build.rs" if os.path.exists(f"{root}/build.rs") else False)
-    links = package.get("links")
-    if links:
-        bad.append(f"{name} {version} : links = {links}")
-    if build and f"{name} {version}" not in allowed:
-        bad.append(f"{name} {version} : script de construction hors liste blanche")
-if bad:
-    sys.exit("\n".join(bad))
-'
+    # Aucun code C (décision du 2026-12-11) : toute crate de l'arbre, locale
+    # ou non, dépendances de développement et de construction comprises, pour
+    # l'hôte et pour la cible sans `std`. Ni liaison ni outil de construction
+    # de C, ni `links`, ni script de construction hors d'une liste blanche
+    # relue (aucun dans une crate locale), ni bloc `extern`, ni fichier de C ;
+    # et un `cargo` qui échoue fait échouer le contrôle (relectures M-7 et
+    # N-B). `scripts/essai-porte.sh` l'éprouve sur des dépôts factices.
+    step "aucun code C (scripts/aucun-c.py)"
+    python3 -I scripts/aucun-c.py
 
     # La porte elle-même : chaque étape qui compte ses résultats échoue s'il
-    # en manque, et aucun fichier de travail suspect n'est relu.
+    # en manque, aucun fichier de travail suspect n'est relu, un test ignoré
+    # n'est pas un test vert, un mutant n'est tué que par un test qui échoue,
+    # et le contrôle « aucun C » refuse une crate locale qui en compile.
     step "essai de la porte (scripts/essai-porte.sh)"
     bash scripts/essai-porte.sh
+
+    # Et l'essai lui-même : chaque contrôle retiré de la porte, des mutants
+    # ou du contrôle « aucun C » doit le faire échouer (relecture N-C).
+    step "mutants de la porte (scripts/mutants-porte.py)"
+    python3 -I scripts/mutants-porte.py
 
     # Fuzzing maison, déterministe : chaque cible tourne FUZZ_SECONDS
     # secondes, FUZZ_JOBS à la fois ; un échec affiche la graine du cas et

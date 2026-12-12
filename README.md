@@ -6,12 +6,13 @@ système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
 ses projets portent des noms de pierres et vivent sous
 [`silex-forge`](https://github.com/silex-forge).
 
-**État : 0.12.0 — corrections de la seconde relecture adverse, en cours :
-générateur déterministe interne (0.8.0), paramètres d'Argon2id bornés par
-construction (0.9.0), vérification stricte des signatures prouvée par un
-test et par le fuzzing (0.10.0), sel de HKDF encadré, ce qui **change tous
-les octets dérivés** (0.11.0), un seul mécanisme d'effacement de la pile et
-une zone réécrite mesurée (0.12.0). La première
+**État : 0.13.0 — la seconde relecture adverse est corrigée, de 0.8.0 à
+0.13.0 : générateur déterministe interne (0.8.0), paramètres d'Argon2id
+bornés par construction (0.9.0), vérification stricte des signatures prouvée
+(0.10.0), sel de HKDF encadré, ce qui **change tous les octets dérivés**
+(0.11.0), un seul mécanisme d'effacement de la pile et une zone réécrite
+mesurée (0.12.0), contrôle « aucun C » étendu aux crates locales et porte
+de qualité mise elle-même à l'épreuve (0.13.0). La première
 relecture a été corrigée de 0.4.0 à 0.7.1.** Onyx est sorti, avec son historique, du dépôt du
 coffre de mots de passe [Obsidienne](https://github.com/silex-forge/obsidienne),
 son premier client (0.1.0) ; 0.2.0 a ajouté les signatures et le hachage par
@@ -130,8 +131,14 @@ Ce qui compense, sans remplacer un audit :
   ni crate `-sys`, ni `cc`, `cmake`, `bindgen` ou `pkg-config` dans l'arbre,
   aucune crate qui déclare `links`, et des scripts de construction en liste
   blanche, relus à leur version épinglée (`cpufeatures`, `curve25519-dalek`,
-  `proc-macro2`, `quote` : ils n'exécutent que `rustc`), vérifié par
-  `cargo tree` pour l'hôte et pour `x86_64-unknown-none` (depuis 0.7.1).
+  `proc-macro2`, `quote` : ils n'exécutent que `rustc`). `scripts/aucun-c.py`
+  le vérifie pour l'hôte et pour `x86_64-unknown-none`, sur toute crate de
+  l'arbre, **locale ou non** (depuis 0.13.0 : une crate locale n'a ni script
+  de construction, ni macro procédurale, ni bloc `extern`, ni `#[link]`, ni
+  fichier de C), dépendances de construction et de développement comprises,
+  et échoue si `cargo` échoue. *Limite* : le contrôle porte sur ces deux
+  cibles ; sur aarch64, `cpufeatures` tire `libc`, et le contrôle le
+  refuserait.
 
 ## Ce qu'Onyx ne garantit pas
 
@@ -169,7 +176,7 @@ Ce qui compense, sans remplacer un audit :
   séparation de domaine à la dérivation, pas le type, qui sépare les
   usages.
 
-## Ce qu'il y a dedans (0.12.0)
+## Ce qu'il y a dedans (0.13.0)
 
 Chaque famille est une fonctionnalité Cargo ; **aucune n'est active par
 défaut**.
@@ -251,10 +258,11 @@ la marche à suivre, au lieu de laisser rustc planter. `hash`, `kdf` et
 ## Vérifier
 
 ```sh
-./check.sh             # tout : documents, fmt, clippy, tests, doc, chaque
-                       # combinaison de fonctionnalités (no_std compris),
-                       # garde, aucun C, essai de la porte, fuzzing
-                       # court, Miri
+./check.sh             # tout : documents, fmt, clippy, tests, mutants,
+                       # doc, dix combinaisons de fonctionnalités (tests,
+                       # no_std) et les 64 sous clippy, garde, aucun C,
+                       # essai de la porte et ses mutants, fuzzing court,
+                       # Miri
 ./check.sh --no-miri   # sans Miri
 ```
 
@@ -262,8 +270,17 @@ Chaîne stable 1.96.0 (`rust-toolchain.toml`) ; Miri sur la chaîne nocturne
 figée `nightly-2026-12-06`. Le banc `onyx-fuzz` rejoue tout échec par sa
 graine (`onyx-fuzz <cible> --case GRAINE`). Une étape n'est verte que si
 elle a produit tous ses résultats attendus (nombre de tests Miri, de cibles
-de fuzzing, de mutants jugés) ; `scripts/essai-porte.sh` le prouve à chaque
-passage.
+de fuzzing, de mutants jugés). Sous Miri, un test ignoré n'est pas un test
+vert : la porte compte à part les tests exécutés et les ignorés, et exige
+pour chaque ignoré une raison écrite dans `scripts/miri-ignores.txt` (deux
+aujourd'hui, trop longs pour l'interpréteur, joués hors Miri).
+`scripts/essai-porte.sh` met la porte à l'épreuve à chaque passage : faux
+`cargo`, faux banc de fuzzing, dépôts factices dont une crate locale
+compile du C, et de vrais mutants écrits par `scripts/mutants.py` (un
+mutant qui ne se construit pas n'est pas compté comme tué).
+`scripts/mutants-porte.py` mute à son tour la porte, le script des mutants
+et le contrôle « aucun C » (28 mutants) et exige que l'essai voie chacun.
+*Limite* : l'essai prouve ce que ses cas jouent, pas davantage.
 
 ## Documents
 

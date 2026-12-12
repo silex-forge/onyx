@@ -435,7 +435,7 @@ mod hash_vectors {
     }
 
     #[test]
-    #[cfg_attr(miri, ignore)]
+    #[cfg_attr(miri, ignore = "raison écrite dans scripts/miri-ignores.txt")]
     fn fips180_sha256_million_a() {
         let mut s = onyx_crypto::digest::Sha256Stream::new();
         for _ in 0..1000 {

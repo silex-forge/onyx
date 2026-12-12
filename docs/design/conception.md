@@ -25,8 +25,9 @@ domaine d'un client, ni format de fichier. Ces choses vivent chez le client
 - **Rust seulement, aucun code C** (D28) : ni crate `-sys`, ni liaison FFI,
   ni `cc`, `cmake`, `bindgen`, `pkg-config` dans l'arbre, dépendances de
   développement et de construction comprises. `check.sh` le vérifie par
-  `cargo tree`, pour l'hôte et pour `x86_64-unknown-none` ; aucune crate ne
-  déclare `links`, et seules `cpufeatures`, `curve25519-dalek`, `proc-macro2`
+  `scripts/aucun-c.py` (`cargo metadata` et `cargo tree`), pour l'hôte et
+  pour `x86_64-unknown-none`, sur toute crate de l'arbre, locale ou non ;
+  aucune crate ne déclare `links`, et seules `cpufeatures`, `curve25519-dalek`, `proc-macro2`
   et `quote`, à leur version épinglée et relues, ont un script de
   construction (qui n'exécute que `rustc`).
 - `#![no_std]` + `alloc` ; `#![forbid(unsafe_code)]`. Seuls des fichiers de
@@ -442,6 +443,16 @@ référence C se fait par vecteurs engendrés hors du dépôt (§8).
 *Constat* : `cpufeatures` tire `libc` seulement pour aarch64 et loongarch
 sous Linux, Android et Apple ; le contrôle l'attraperait si Silex visait
 aarch64.
+*Relecture 2, N-B (0.13.0)* : le contrôle écartait les crates locales par un
+filtre sur leur chemin ; une crate de l'espace de travail dont le `build.rs`
+lançait `gcc` passait au vert, et un échec de `cargo tree` aussi. Depuis
+0.13.0, `scripts/aucun-c.py` examine chaque crate de l'arbre : nom, `links`,
+script de construction (liste blanche pour le registre, jamais pour une
+crate locale), macro procédurale locale, blocs `extern`, `#[link]`, fichiers
+de C, d'assembleur ou d'objet ; tout échec de `cargo` est une erreur.
+`scripts/essai-porte.sh` le joue sur des dépôts factices (propre, `build.rs`
+natif, membre de l'espace de travail, outil de construction, bloc `extern`,
+fichier `.c`, macro procédurale, `cargo tree` en échec, verrou absent).
 
 ### D29 — La cryptographie est commune
 
@@ -515,8 +526,10 @@ Décision du contrôleur, pour la légèreté. `hash`, `kdf`, `password`,
 seul. *Raison* : Géode ne compile plus Argon2 ni ChaCha20-Poly1305, et
 `geode-format` peut ne prendre que SHA-256 ; la garde de la cible sans `std`
 n'exige que les options des familles activées. *Coût* : un client doit
-nommer ses familles ; `check.sh` construit dix combinaisons (le socle,
-chaque famille seule, toutes, et celles de Géode et d'Obsidienne) ; les
+nommer ses familles ; `check.sh` construit et teste dix combinaisons (le
+socle, chaque famille seule, toutes, et celles de Géode et d'Obsidienne) et
+passe les 64 sous `clippy -D warnings` (relecture 2, N-12 : quatorze
+avertissaient sans échouer) ; les
 fonctionnalités s'unifient dans un arbre, donc un client peut recevoir plus
 que ce qu'il demande, jamais moins. `ct_eq` reste dans `hash` (module
 `digest`) : un client qui compare des secrets prend `hash`. *Écarté* : un

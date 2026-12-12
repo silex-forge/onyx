@@ -27,9 +27,9 @@ env:
 
 jobs:
   check:
-    name: fmt, clippy, tests, doc, fonctionnalités, no_std, garde, aucun C, fuzzing court
+    name: fmt, clippy, tests, mutants, doc, fonctionnalités, no_std, garde, aucun C, essai de la porte, fuzzing court
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       # Sans argument, rustup installe la chaîne de rust-toolchain.toml
@@ -56,7 +56,7 @@ jobs:
     runs-on: ubuntu-latest
     # Un travail par crate (une seule aujourd'hui), sous 20 minutes (plafond
     # par test dans check.sh, MIRI_TEST_SECONDS).
-    timeout-minutes: 20
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:

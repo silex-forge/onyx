@@ -1,0 +1,7 @@
+# Tests ignorés sous Miri, avec leur raison. Lu par `miri_all`
+# (scripts/porte.sh) : un test ignoré sans ligne ici fait échouer la porte,
+# une ligne sans test ignoré aussi. Hors Miri, ces tests tournent à chaque
+# passage de `cargo test`.
+# Format : paquet<TAB>cible<TAB>nom<TAB>raison
+onyx-crypto	--test=croisement	argon2id_like_the_c_reference	Argon2id à 64 Mio et plus : des heures sous l'interpréteur ; les vecteurs de la RFC 9106 (32 Kio) y passent, dans src/vecteurs
+onyx-crypto	--test=vecteurs	hash_vectors::fips180_sha256_million_a	un million d'octets hachés : plus que le plafond de durée sous l'interpréteur ; les autres vecteurs de FIPS 180-4 y passent

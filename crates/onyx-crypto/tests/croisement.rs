@@ -106,7 +106,7 @@ fn hkdf_like_openssl() {
 
 #[test]
 #[cfg(feature = "password")]
-#[cfg_attr(miri, ignore)]
+#[cfg_attr(miri, ignore = "raison écrite dans scripts/miri-ignores.txt")]
 fn argon2id_like_the_c_reference() {
     let cases = blocks(ARGON2ID);
     assert_eq!(cases.len(), 4);

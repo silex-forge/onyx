@@ -91,16 +91,26 @@ fuzz_all() {
 # test n'est vert que s'il a écrit sa ligne dans `times` : un disque plein ou
 # une écriture refusée (ni `failed` ni `times` écrits) laissent un compte
 # court, et l'étape échoue au lieu de passer pour verte.
+#
+# Un test **ignoré** n'est pas un test vert (relecture N-C) : `--list` le
+# donne et `--exact` rend 0 sans l'avoir exécuté. Chaque test est donc classé
+# d'après sa ligne `test result:` : exécuté (1 passed), ignoré (1 ignored),
+# ou rien d'exécuté (échec). Exécutés et ignorés sont comptés et affichés à
+# part ; chaque test ignoré doit avoir sa raison écrite dans MIRI_IGNORES
+# (`paquet<TAB>cible<TAB>nom<TAB>raison`), et chaque ligne de ce fichier doit
+# désigner un test réellement ignoré.
 miri_all() {
     export MIRIFLAGS="${MIRIFLAGS:-}"
     local cargo=(cargo "+${MIRI_TOOLCHAIN}" miri test --locked --quiet --all-features)
     local jobs="${MIRI_JOBS:-2}" limit="${MIRI_TEST_SECONDS:-600}"
     local work="${MIRI_WORK:-target/miri-check}"
-    local dir pkg t name target expected passed f
+    local ignores="${MIRI_IGNORES:-scripts/miri-ignores.txt}"
+    local dir pkg t name target expected passed skipped f reason
     rm -rf "$work"
     mkdir -p "$work"
     : >"$work/list"
     : >"$work/times"
+    : >"$work/ignored"
     for pkg in "${MIRI_PACKAGES[@]}"; do
         "${cargo[@]}" -p "$pkg" --no-run
     done
@@ -130,7 +140,15 @@ miri_all() {
             echo "$1 $2 $3" >>"$work/failed"
             return
         }
-        echo "$((SECONDS - start)) s  $1 $2 $3" >>"$work/times"
+        if grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log"; then
+            echo "$((SECONDS - start)) s  $1 $2 $3" >>"$work/times"
+        elif grep -q '^test result: ok\. 0 passed; 0 failed; 1 ignored;' "$log"; then
+            printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$work/ignored"
+        else
+            # Code 0 sans qu'un test ait tourné (nom introuvable, sortie
+            # tronquée) : ce n'est pas un test vert.
+            echo "$1 $2 $3" >>"$work/failed"
+        fi
     }
     work_file "$work/list" || return 1
     expected="$(wc -l <"$work/list")"
@@ -147,9 +165,10 @@ miri_all() {
     done <"$work/list"
     wait
     work_file "$work/times" || return 1
+    work_file "$work/ignored" || return 1
     if [[ -e "$work/failed" || -L "$work/failed" ]]; then
         work_file "$work/failed" || return 1
-        echo "Échecs sous Miri (ou plafond de durée dépassé) :" >&2
+        echo "Échecs sous Miri (ou plafond de durée dépassé, ou aucun test exécuté) :" >&2
         while IFS= read -r f; do
             echo "--- $f" >&2
             local log
@@ -166,9 +185,36 @@ miri_all() {
     # un fichier ordinaire borné (work_file ci-dessus).
     sort -rn "$work/times" | sed -n 1,8p
     passed="$(wc -l <"$work/times")"
-    if ((passed != expected)); then
-        echo "Miri : $passed tests verts sur $expected listés (résultats manquants : disque plein, écriture refusée ou test perdu)" >&2
+    skipped="$(wc -l <"$work/ignored")"
+    if ((passed + skipped != expected)); then
+        echo "Miri : $passed tests exécutés et $skipped ignorés sur $expected listés (résultats manquants : disque plein, écriture refusée ou test perdu)" >&2
         return 1
     fi
-    echo "Miri : $passed tests verts sur $expected listés"
+    # Chaque test ignoré a sa raison écrite, et chaque raison a son test.
+    if ((skipped > 0)) || [[ -e "$ignores" || -L "$ignores" ]]; then
+        work_file "$ignores" || {
+            echo "Miri : $skipped tests ignorés, et pas de fichier de justifications lisible ($ignores)" >&2
+            return 1
+        }
+        local status=0
+        while IFS=$'\t' read -r pkg target name; do
+            reason="$(awk -F '\t' -v p="$pkg" -v c="$target" -v n="$name" \
+                '$1 == p && $2 == c && $3 == n {print $4}' "$ignores")"
+            if [[ -z "$reason" ]]; then
+                echo "Miri : test ignoré sans justification écrite : $pkg $target $name" >&2
+                status=1
+            else
+                echo "ignoré sous Miri : $pkg $target $name — $reason"
+            fi
+        done <"$work/ignored"
+        while IFS=$'\t' read -r pkg target name reason; do
+            [[ -z "$pkg" || "$pkg" == \#* ]] && continue
+            if ! grep -qxF -- "$pkg"$'\t'"$target"$'\t'"$name" "$work/ignored"; then
+                echo "Miri : justification sans objet (test exécuté ou disparu) : $pkg $target $name" >&2
+                status=1
+            fi
+        done <"$ignores"
+        ((status == 0)) || return 1
+    fi
+    echo "Miri : $passed tests exécutés et verts, $skipped ignorés et justifiés, sur $expected listés"
 }
