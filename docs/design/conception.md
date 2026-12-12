@@ -111,7 +111,7 @@ Elles disparaîtront quand de vrais usages, TLS en tête, les remplaceront.
 | I10 | Argon2id ne tourne jamais sous ses planchers | `KdfParams` validé à la construction | `kdf_params_bounds`, cible `kdf_params` |
 | I11 | Comparaison de secrets à temps constant | `subtle` | `ct_eq_is_equality`, cible `ct_eq` |
 | I12 | Une clé publique acceptée est canonique et d'ordre premier | `decompress_rfc8032`, refus du petit ordre et de la torsion | `small_order_keys_are_refused`, `mixed_order_keys_are_refused`, `non_canonical_key_encodings_are_refused`, cible `ed25519_key` (prédicat écrit autrement) |
-| I13 | Une signature est non malléable | `verify_strict` : `S < ℓ`, `R` canonique et d'ordre non petit | `non_canonical_s_is_refused`, `any_flipped_bit_is_refused` |
+| I13 | Une signature est non malléable | `verify_strict` : `S < ℓ`, `R` canonique et d'ordre non petit | `non_canonical_s_is_refused`, `any_flipped_bit_is_refused`, `regression_n9_identity_r_made_by_the_key_holder_is_refused` (signature à `R` neutre que `verify` accepte), cible de fuzzing `ed25519_verify` |
 | I14 | Une signature ne vaut que pour son domaine et son message | message encadré : `"onyx.sign.v1\0"` ‖ longueur de l'étiquette ‖ étiquette ‖ message ; aucune signature nue offerte | `domain_separated_sign_and_verify`, `domain_and_message_cannot_be_shifted`, cible `ed25519_verify` |
 | I15 | Toutes les moitiés d'une signature sont exigées | moitié post-quantique de type vide : toujours absente, et tout futur algorithme devra être traité partout | `match` exhaustif dans `verify_raw` ; `signing_is_deterministic_and_keys_round_trip` |
 | I16 | La clé secrète de signature est effacée | `zeroize` d'`ed25519-dalek`, `scrub_stack` après chaque usage | `cle_de_signature_effacee_a_la_liberation` |

@@ -119,6 +119,65 @@ fn non_canonical_s_is_refused() {
     );
 }
 
+/// Relecture N-9 : la vérification est **stricte**, et quelque chose le
+/// prouve. Pour une clé d'ordre premier, la vérification laxiste de la
+/// crate (`Verifier::verify` : recalculer `R`, comparer les octets) et la
+/// stricte ne diffèrent que sur une signature à `R` de petit ordre, que seul
+/// le détenteur de la clé sait fabriquer : `R` = l'identité, `S = k·a` avec
+/// `k = SHA-512(R ‖ A ‖ M)`. Le test la fabrique, montre que l'équation
+/// tient (la vérification laxiste l'accepte), et exige qu'Onyx la refuse.
+/// Avant 0.10.0, remplacer `verify_strict` par `verify` ne faisait échouer
+/// aucun test.
+#[test]
+fn regression_n9_identity_r_made_by_the_key_holder_is_refused() {
+    use ed25519_dalek::Verifier as _;
+    use sha2::{Digest as _, Sha512};
+    let message = b"message de test";
+    for (n, vector) in RFC8032.iter().enumerate() {
+        let seed: [u8; 32] = unhex(vector.0);
+        let public = rfc_key(n).public_key();
+        let signed = sign::signed_message(&D, message);
+        // Scalaire secret de la RFC 8032, §5.1.5.
+        let hashed: [u8; 64] = Sha512::digest(seed).into();
+        let mut a: [u8; 32] = hashed[..32].try_into().unwrap();
+        a[0] &= 248;
+        a[31] &= 127;
+        a[31] |= 64;
+        let a = Scalar::from_bytes_mod_order(a);
+        assert_eq!(
+            (ED25519_BASEPOINT_POINT * a).compress().to_bytes(),
+            public.ed25519()
+        );
+        let identity = EIGHT_TORSION[0].compress().to_bytes();
+        let k: [u8; 64] = Sha512::new()
+            .chain_update(identity)
+            .chain_update(public.ed25519())
+            .chain_update(&signed)
+            .finalize()
+            .into();
+        let s = Scalar::from_bytes_mod_order_wide(&k) * a;
+        let mut forged = [0u8; 64];
+        forged[..32].copy_from_slice(&identity);
+        forged[32..].copy_from_slice(s.as_bytes());
+        // Témoin : l'équation tient, un vérificateur laxiste accepte.
+        let lax = ed25519_dalek::VerifyingKey::from_bytes(&public.ed25519()).unwrap();
+        assert!(
+            lax.verify(&signed, &ed25519_dalek::Signature::from_bytes(&forged))
+                .is_ok(),
+            "le témoin laxiste devrait accepter"
+        );
+        assert_eq!(
+            sign::verify(&public, &D, message, &Signature::from_ed25519(forged)),
+            Err(CryptoError::Signature)
+        );
+        // La signature honnête du même message, elle, passe.
+        assert_eq!(
+            sign::verify(&public, &D, message, &rfc_key(n).sign(&D, message)),
+            Ok(())
+        );
+    }
+}
+
 /// Les huit points de petit ordre (identité comprise) sont refusés.
 #[test]
 fn small_order_keys_are_refused() {

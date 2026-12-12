@@ -128,6 +128,27 @@ MUTANTS = [
     m("M-3 phrase vide acceptée", "argon.rs",
       "    if passphrase.is_empty() {\n        return Err(CryptoError::EmptyPassphrase);\n    }\n", "", T_PARAMS),
 
+    # --- signatures strictes (relectures N-9, M-6 et soupçons) : chaque
+    # relâchement est jugé par les tests, puis par chaque cible de fuzzing seule.
+    m("ED-1 clé de petit ordre ou à torsion admise (tests)", "sign.rs",
+      "    if point.is_small_order() || !point.is_torsion_free() {\n        return Err(CryptoError::InvalidKey);\n    }\n", "    let _ = point;\n", T_SIGN),
+    m("ED-3 torsion admise, petit ordre seul refusé (tests)", "sign.rs",
+      "point.is_small_order() || !point.is_torsion_free()", "point.is_small_order()", T_SIGN),
+    m("ED-2 verify au lieu de verify_strict (tests)", "sign.rs",
+      "    let classical = key\n        .ed25519\n        .verify_strict(",
+      "    use ed25519_dalek::Verifier as _;\n    let classical = key\n        .ed25519\n        .verify(", T_SIGN),
+    m("ED-1 clé de petit ordre ou à torsion admise (cible ed25519_verify)", "sign.rs",
+      "    if point.is_small_order() || !point.is_torsion_free() {\n        return Err(CryptoError::InvalidKey);\n    }\n", "    let _ = point;\n", T_FUZZ_VERIFY, package="onyx-fuzz"),
+    m("ED-3 torsion admise, petit ordre seul refusé (cible ed25519_verify)", "sign.rs",
+      "point.is_small_order() || !point.is_torsion_free()", "point.is_small_order()", T_FUZZ_VERIFY, package="onyx-fuzz"),
+    m("ED-2 verify au lieu de verify_strict (cible ed25519_verify)", "sign.rs",
+      "    let classical = key\n        .ed25519\n        .verify_strict(",
+      "    use ed25519_dalek::Verifier as _;\n    let classical = key\n        .ed25519\n        .verify(", T_FUZZ_VERIFY, package="onyx-fuzz"),
+    m("ED-1 clé de petit ordre ou à torsion admise (cible ed25519_key)", "sign.rs",
+      "    if point.is_small_order() || !point.is_torsion_free() {\n        return Err(CryptoError::InvalidKey);\n    }\n", "    let _ = point;\n", T_FUZZ_KEY, package="onyx-fuzz"),
+    m("ED-3 torsion admise, petit ordre seul refusé (cible ed25519_key)", "sign.rs",
+      "point.is_small_order() || !point.is_torsion_free()", "point.is_small_order()", T_FUZZ_KEY, package="onyx-fuzz"),
+
     # --- aléa (relectures I-6 et N-A) : le générateur et ses contrôles
     m("N-A réensemencement qui remplace la clé au lieu de la mêler", "rng.rs",
       "            *k = b ^ s;", "            *k = s;", T_RNG),

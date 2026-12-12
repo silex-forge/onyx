@@ -24,7 +24,7 @@ use onyx_crypto::{
     hkdf_sha512,
     kdf::{MAX_CONTEXT_PARTS, MAX_IKM_PARTS},
 };
-use sha2::Sha512;
+use sha2::{Digest as _, Sha512};
 
 use crate::mutate::mutate;
 use crate::rng::Rng;
@@ -160,6 +160,11 @@ fn aead_open(rng: &mut Rng) -> Result<Verdict, String> {
 /// Étiquettes de domaine des cas (un `Domain` exige une étiquette
 /// statique ; la variété vient du contexte et des morceaux).
 const LABELS: &[&[u8]] = &[b"onyx.fuzz.v1", b"o", b"onyx.fuzz.autre.v1\x00\xff"];
+
+/// Domaine d'une étiquette de [`LABELS`] (aucune n'est vide).
+fn domain(label: &'static [u8]) -> Result<Domain, String> {
+    Domain::try_new(label).map_err(|e| format!("étiquette refusée : {e:?}"))
+}
 
 /// Coupe `bytes` en morceaux de longueurs quelconques (vides compris).
 fn split(rng: &mut Rng, bytes: &[u8]) -> Vec<Vec<u8>> {
@@ -299,18 +304,54 @@ fn ct_eq(rng: &mut Rng) -> Result<Verdict, String> {
     })
 }
 
+/// Signature que **le détenteur de la clé** fabrique avec `R` = l'identité
+/// (point de petit ordre) : `S = k·a`, où `k = SHA-512(R ‖ A ‖ M)` et `a` est
+/// le scalaire secret. Elle satisfait l'équation `[S]B = R + [k]A` ; une
+/// vérification qui recalcule `R` et compare les octets l'accepte, la
+/// vérification stricte la refuse parce que `R` est de petit ordre. C'est
+/// le seul écart entre les deux pour une clé d'ordre premier (relecture
+/// N-9) : sans ce cas, remplacer `verify_strict` par `verify` ne se voyait
+/// pas.
+// Opérations du corps des scalaires (`*`) : pas d'entiers qui débordent.
+#[allow(clippy::arithmetic_side_effects)]
+fn identity_r_signature(seed: &[u8; 32], public: &[u8; 32], signed: &[u8]) -> [u8; 64] {
+    let hashed: [u8; 64] = Sha512::digest(seed).into();
+    let mut a: [u8; 32] = fixed(hashed.get(..32).unwrap_or(&[]));
+    a[0] &= 248;
+    a[31] &= 127;
+    a[31] |= 64;
+    let a = Scalar::from_bytes_mod_order(a);
+    let identity = EIGHT_TORSION[0].compress().to_bytes();
+    let k: [u8; 64] = Sha512::new()
+        .chain_update(identity)
+        .chain_update(public)
+        .chain_update(signed)
+        .finalize()
+        .into();
+    let s = Scalar::from_bytes_mod_order_wide(&k) * a;
+    let mut out = [0u8; 64];
+    for (o, b) in out.iter_mut().zip(identity.iter().chain(s.as_bytes())) {
+        *o = *b;
+    }
+    out
+}
+
 /// Signe un message quelconque, change l'une des entrées (ou rien), puis
-/// vérifie.
+/// vérifie. L'oracle sépare le refus **à la clé** du refus à la signature
+/// (soupçon de la relecture 2) : une clé n'est admise que si le prédicat
+/// écrit autrement ([`reference_key`]) l'admet, et une clé admise ne vérifie
+/// que les entrées intactes.
 fn ed25519_verify(rng: &mut Rng) -> Result<Verdict, String> {
-    let signer = SigningKey::from_seed(&Key32::from_bytes(fixed(&rng.bytes(32))));
+    let seed: [u8; 32] = fixed(&rng.bytes(32));
+    let signer = SigningKey::from_seed(&Key32::from_bytes(seed));
     let public = signer.public_key().ed25519();
     let label = rng.pick(LABELS, b"onyx.fuzz.v1");
     let len = rng.index(200);
     let message = rng.bytes(len);
-    let signature = *signer.sign(&Domain::new(label), &message).ed25519();
+    let signature = *signer.sign(&domain(label)?, &message).ed25519();
     let (mut k2, mut m2, mut s2, mut l2) =
         (public.to_vec(), message.clone(), signature.to_vec(), label);
-    match rng.below(7) {
+    match rng.below(8) {
         0 => mutate(rng, &mut s2),
         1 => mutate(rng, &mut m2),
         2 => mutate(rng, &mut k2),
@@ -322,20 +363,28 @@ fn ed25519_verify(rng: &mut Rng) -> Result<Verdict, String> {
             k2 = k.to_vec();
             s2 = sig.to_vec();
         }
+        6 => {
+            let signed = sign::signed_message(&domain(label)?, &message);
+            s2 = identity_r_signature(&seed, &public, &signed).to_vec();
+        }
         _ => {}
     }
     let k2: [u8; 32] = fixed(&k2);
     let s2: [u8; 64] = fixed(&s2);
     let unchanged = k2 == public && m2 == message && s2 == signature && l2 == label;
-    let key = match PublicKey::from_ed25519(&k2) {
-        Ok(key) => key,
-        Err(CryptoError::InvalidKey) if !unchanged => {
+    let key = match (PublicKey::from_ed25519(&k2), reference_key(&k2)) {
+        (Ok(key), true) => key,
+        (Err(CryptoError::InvalidKey), false) => {
             return Ok(Verdict::Refused("InvalidKey".into()));
         }
-        Err(e) => return Err(format!("clé refusée : {e:?} (intacte : {unchanged})")),
+        (result, expected) => {
+            return Err(format!(
+                "clé {k2:02x?} : {result:?}, admise par la référence : {expected}"
+            ));
+        }
     };
     match (
-        sign::verify(&key, &Domain::new(l2), &m2, &Signature::from_ed25519(s2)),
+        sign::verify(&key, &domain(l2)?, &m2, &Signature::from_ed25519(s2)),
         unchanged,
     ) {
         (Ok(()), true) => Ok(Verdict::Accepted),
@@ -487,6 +536,29 @@ mod tests {
                 if let Err(e) = target(&mut Rng::new(seed)) {
                     panic!("{name}, graine {seed} : {e}");
                 }
+            }
+        }
+    }
+
+    /// La cible `ed25519_verify` seule, sur assez de graines pour jouer
+    /// chaque déformation : `scripts/mutants.py` lance ce test contre les
+    /// trois relâchements de la relecture 2 (clé à torsion admise, petit
+    /// ordre seul refusé, `verify` au lieu de `verify_strict`).
+    #[test]
+    fn ed25519_verify_alone_holds_on_many_seeds() {
+        for seed in 0..600u64 {
+            if let Err(e) = ed25519_verify(&mut Rng::new(seed)) {
+                panic!("graine {seed} : {e}");
+            }
+        }
+    }
+
+    /// De même pour `ed25519_key` seule.
+    #[test]
+    fn ed25519_key_alone_holds_on_many_seeds() {
+        for seed in 0..600u64 {
+            if let Err(e) = ed25519_key(&mut Rng::new(seed)) {
+                panic!("graine {seed} : {e}");
             }
         }
     }

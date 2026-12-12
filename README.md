@@ -6,9 +6,10 @@ système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
 ses projets portent des noms de pierres et vivent sous
 [`silex-forge`](https://github.com/silex-forge).
 
-**État : 0.9.0 — corrections de la seconde relecture adverse, en cours :
+**État : 0.10.0 — corrections de la seconde relecture adverse, en cours :
 générateur déterministe interne (0.8.0), paramètres d'Argon2id bornés par
-construction (0.9.0). La première
+construction (0.9.0), vérification stricte des signatures prouvée par un
+test et par le fuzzing (0.10.0). La première
 relecture a été corrigée de 0.4.0 à 0.7.1.** Onyx est sorti, avec son historique, du dépôt du
 coffre de mots de passe [Obsidienne](https://github.com/silex-forge/obsidienne),
 son premier client (0.1.0) ; 0.2.0 a ajouté les signatures et le hachage par
@@ -96,7 +97,11 @@ Ce qui compense, sans remplacer un audit :
   ordre ou à composante de torsion, de `S` et de `R` non canoniques), sous
   un `Domain` obligatoire ; forme hybride, où une signature n'est valide que
   si toutes ses moitiés le sont (la moitié post-quantique a sa place,
-  vide tant qu'aucune implantation Rust auditée n'existe).
+  vide tant qu'aucune implantation Rust auditée n'existe). La stricteté de
+  la vérification a sa preuve : une signature à `R` neutre, que le
+  détenteur de la clé sait fabriquer et que la vérification ordinaire
+  d'`ed25519-dalek` accepte, est refusée (test et cible de fuzzing, qui
+  échouent tous deux si `verify_strict` devient `verify`).
 - **Les comparaisons de secrets sont à temps constant** (`digest::ct_eq`).
 - **Argon2id ne tourne que sur des paramètres bornés** : il n'existe qu'un
   type de paramètres, `KdfParams`, et qu'un constructeur, qui refuse avant
@@ -150,7 +155,7 @@ Ce qui compense, sans remplacer un audit :
   séparation de domaine à la dérivation, pas le type, qui sépare les
   usages.
 
-## Ce qu'il y a dedans (0.9.0)
+## Ce qu'il y a dedans (0.10.0)
 
 Chaque famille est une fonctionnalité Cargo ; **aucune n'est active par
 défaut**.

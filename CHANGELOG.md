@@ -1,5 +1,41 @@
 # Journal des versions d'Onyx
 
+## 0.10.0 — 2026-12-12 · « La signature du détenteur »
+
+Seconde relecture adverse, constats **N-9** et **M-6** (incomplet), et les
+deux soupçons sur Ed25519. Aucun octet ne change, aucune interface non plus :
+des preuves qui manquaient, et le banc de fuzzing qui les porte.
+
+- **N-9, le défaut** : rien ne prouvait `verify_strict`. Le remplacer par
+  `verify` (mutant ED-2 du relecteur) survivait à toute la suite et aux deux
+  cibles de fuzzing d'Ed25519.
+- **Le soupçon du relecteur, construit** : avec une clé d'ordre premier, la
+  vérification ordinaire et la stricte ne diffèrent que sur une signature à
+  `R` de petit ordre, que seul le détenteur de la clé peut fabriquer. Le
+  test la fabrique : `R` = le neutre, `k = SHA-512(R ‖ A ‖ M)`,
+  `S = k·a mod ℓ`. `ed25519-dalek` l'accepte par `Verifier::verify` (le test
+  l'affirme, pour que la preuve ne soit pas vide) et Onyx la refuse
+  (`regression_n9_identity_r_made_by_the_key_holder_is_refused`).
+- **M-6, le défaut** : sur trois relâchements de la stricteté, la cible
+  `ed25519_verify` n'en voyait aucun en 20 s et plus de 100 000 cas. Son
+  oracle ne séparait pas un refus à la clé d'un refus à la signature : une
+  clé à torsion admise à tort passait pour une signature refusée.
+- **La correction** : la cible juge la clé et la signature séparément
+  (une clé que la référence refuse doit être refusée par Onyx, et
+  réciproquement), et joue un huitième cas, la signature à `R` neutre du
+  détenteur. Deux tests lancent chaque cible d'Ed25519 seule sur 600 graines
+  (`ed25519_verify_alone_holds_on_many_seeds`,
+  `ed25519_key_alone_holds_on_many_seeds`).
+- **Preuves** : huit mutants de plus dans `scripts/mutants.py`, tous tués :
+  clé de petit ordre ou à torsion admise (ED-1), torsion admise seule (ED-3),
+  `verify` au lieu de `verify_strict` (ED-2), chacun jugé par les tests de
+  `tests/signature.rs` et par les cibles de fuzzing prises seules. La cible
+  `ed25519_key` ne juge que des clés : ED-2 ne la concerne pas.
+
+### Ce que les clients doivent changer
+
+Rien.
+
 ## 0.9.0 — 2026-12-12 · « Le plafond »
 
 Seconde relecture adverse, constats **I-5** (incomplet), **N-4** et **N-8**.
