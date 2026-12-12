@@ -2,18 +2,21 @@
 //! Chiffré rendu : chiffré ‖ étiquette de 16 octets.
 //!
 //! Réutiliser un nonce sous une même clé est impossible par construction :
-//! un [`Nonce`] ne naît que de 24 octets d'aléa, ne se copie ni ne se
+//! un [`Nonce`] ne naît que de 24 octets tirés d'un [`Generator`] (dont
+//! l'état avance à chaque sortie : deux réponses identiques de la source
+//! d'entropie ne donnent pas deux fois le même nonce), ne se copie ni ne se
 //! clone, et [`seal`] le consomme. Ses octets se lisent avant le
 //! chiffrement, pour que l'appelant les écrive dans ses données associées.
 //!
 //! ```
-//! # use onyx_crypto::{aead, Key32, RandomError, RandomSource};
-//! # // Compteur : source de test seulement, jamais un vrai aléa.
-//! # struct Test(u8); impl RandomSource for Test {
+//! # use onyx_crypto::{aead, EntropySource, Generator, Key32, RandomError};
+//! # // Compteur : source de test seulement, jamais une vraie entropie.
+//! # struct Test(u8); impl EntropySource for Test {
 //! #     fn fill(&mut self, o: &mut [u8]) -> Result<(), RandomError> {
 //! #         for b in o { self.0 = self.0.wrapping_add(1); *b = self.0; } Ok(()) } }
 //! let key = Key32::from_bytes([0; 32]);
-//! let n = aead::Nonce::random(&mut Test(0))?;
+//! let mut rng = Generator::new(Test(0))?;
+//! let n = aead::Nonce::random(&mut rng)?;
 //! let bytes = *n.bytes();
 //! let sealed = aead::seal(&key, n, b"aad", b"vecteur de test")?;
 //! assert_eq!(aead::open(&key, &bytes, b"aad", &sealed)?.expose(), b"vecteur de test");
@@ -23,13 +26,14 @@
 //! Le même nonce une seconde fois ne compile pas :
 //!
 //! ```compile_fail,E0382
-//! # use onyx_crypto::{aead, Key32, RandomError, RandomSource};
-//! # // Compteur : source de test seulement, jamais un vrai aléa.
-//! # struct Test(u8); impl RandomSource for Test {
+//! # use onyx_crypto::{aead, EntropySource, Generator, Key32, RandomError};
+//! # // Compteur : source de test seulement, jamais une vraie entropie.
+//! # struct Test(u8); impl EntropySource for Test {
 //! #     fn fill(&mut self, o: &mut [u8]) -> Result<(), RandomError> {
 //! #         for b in o { self.0 = self.0.wrapping_add(1); *b = self.0; } Ok(()) } }
 //! let key = Key32::from_bytes([0; 32]);
-//! let n = aead::Nonce::random(&mut Test(0))?;
+//! let mut rng = Generator::new(Test(0))?;
+//! let n = aead::Nonce::random(&mut rng)?;
 //! let _ = aead::seal(&key, n, b"", b"a")?;
 //! let _ = aead::seal(&key, n, b"", b"b")?;
 //! # Ok::<(), onyx_crypto::CryptoError>(())
@@ -43,7 +47,7 @@ use chacha20poly1305::{KeyInit, Tag, XChaCha20Poly1305, XNonce};
 use core::fmt;
 use zeroize::Zeroize;
 
-use crate::{CryptoError, Key32, RandomSource, SecretBytes, scrub_stack};
+use crate::{CryptoError, EntropySource, Generator, Key32, SecretBytes, scrub_stack};
 
 /// Longueur d'un nonce.
 pub const NONCE_LEN: usize = 24;
@@ -58,11 +62,11 @@ impl Nonce {
     /// nonces aléatoires est négligeable même après 2^64 messages).
     ///
     /// # Errors
-    /// [`CryptoError::Random`] si la source refuse ou rend un tirage faible
-    /// ([`crate::rng::fill_checked`]).
-    pub fn random(rng: &mut dyn RandomSource) -> Result<Self, CryptoError> {
+    /// [`CryptoError::Random`] si la source d'entropie refuse ou échoue aux
+    /// contrôles de santé ([`Generator::fill`]).
+    pub fn random<S: EntropySource>(rng: &mut Generator<S>) -> Result<Self, CryptoError> {
         let mut n = [0u8; NONCE_LEN];
-        crate::rng::fill_checked(rng, &mut n)?;
+        rng.fill(&mut n)?;
         Ok(Self(n))
     }
 
@@ -157,6 +161,20 @@ pub fn open(
     scrub_stack();
     result?;
     Ok(plain)
+}
+
+/// XChaCha20-Poly1305 à nonce choisi, par le chemin de [`seal`], pour
+/// rejouer les vecteurs publics seulement ; construction de test seulement
+/// (un client ne peut pas choisir un nonce : il ne naît que d'un
+/// [`Generator`]).
+#[cfg(test)]
+pub(crate) fn seal_for_vectors(
+    key: &Key32,
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    plain: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    seal(key, Nonce(*nonce), aad, plain)
 }
 
 /// ChaCha20-Poly1305 à nonce de 12 octets, pour rejouer le vecteur de la

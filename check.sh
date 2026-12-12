@@ -72,8 +72,8 @@ if [[ "$MODE" != "--miri-only" ]]; then
         --test effacement --test argon_memoire -- --test-threads=1
 
     if [[ "${MUTANTS_EFFACEMENT:-1}" != "0" ]]; then
-        step "mutants d'effacement (scripts/mutants-effacement.py)"
-        python3 -I scripts/mutants-effacement.py
+        step "mutants écrits à la main (scripts/mutants.py)"
+        python3 -I scripts/mutants.py
     fi
 
     step "cargo doc (avertissements refusés)"
@@ -123,6 +123,7 @@ if [[ "$MODE" != "--miri-only" ]]; then
             exit 1
         fi
     }
+    soft_random='--cfg chacha20_backend="soft"'
     soft_aead='--cfg poly1305_backend="soft" --cfg chacha20_backend="soft"'
     soft_sign='--cfg curve25519_dalek_backend="serial"'
     # x86_64-unknown-uefi (Galet) plante comme la cible nue (relecture S-3,
@@ -130,13 +131,17 @@ if [[ "$MODE" != "--miri-only" ]]; then
     for bare in x86_64-unknown-none x86_64-unknown-uefi; do
         nostd=(--locked --quiet -p onyx-crypto --no-default-features --target "$bare"
             --target-dir target/garde)
+        refused random ""
+        refused random "$soft_sign"
         refused aead ""
         refused aead "$soft_sign"
+        refused aead "$soft_random"
         refused sign ""
         refused sign "$soft_aead"
+        RUSTFLAGS="$soft_random" cargo build "${nostd[@]}" --features hash,kdf,password,random
         RUSTFLAGS="$soft_aead" cargo build "${nostd[@]}" --features aead
         RUSTFLAGS="$soft_sign" cargo build "${nostd[@]}" --features sign
-        RUSTFLAGS="" cargo build "${nostd[@]}" --features hash,kdf,password,random
+        RUSTFLAGS="" cargo build "${nostd[@]}" --features hash,kdf,password
     done
 
     # Aucun code C (décision du 2026-12-11) : ni crate `*-sys`, ni liaison

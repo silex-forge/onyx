@@ -118,14 +118,14 @@ expect fail "fuzzing, aucune cible listée" "aucune cible listée" fuzz_case lis
 
 # --- mutants d'effacement : un échec de construction n'est pas un mutant
 # tué, et les sources restent intactes.
-if [[ -f scripts/mutants-effacement.py ]]; then
+if [[ -f scripts/mutants.py ]]; then
     cat >"$root/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 echo "error: failed to write: No space left on device (os error 28)" >&2
 exit 101
 EOF
     chmod +x "$root/bin/cargo"
-    mutants_case() { PATH="$PWD/$root/bin:$PATH" python3 -I scripts/mutants-effacement.py; }
+    mutants_case() { PATH="$PWD/$root/bin:$PATH" python3 -I scripts/mutants.py; }
     sources() { find crates/onyx-crypto/src -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum; }
     before="$(sources)"
     expect fail "mutants d'effacement, construction impossible" "rien n'est conclu" mutants_case

@@ -18,7 +18,7 @@ use core::fmt;
 use zeroize::Zeroize;
 
 #[cfg(feature = "random")]
-use crate::{CryptoError, RandomSource};
+use crate::{CryptoError, EntropySource, Generator};
 
 /// Clé de 32 octets, **rangée sur le tas dès sa création** : déplacer une
 /// `Key32` ne copie qu'un pointeur, jamais la clé (relecture M-5), et ses
@@ -45,15 +45,15 @@ impl Key32 {
         Self(Box::new([0; 32]))
     }
 
-    /// Clé tirée de `rng`.
+    /// Clé tirée de `rng`, écrite directement sur le tas.
     ///
     /// # Errors
-    /// [`CryptoError::Random`] si la source refuse ou rend un tirage faible
-    /// ([`crate::rng::fill_checked`]).
+    /// [`CryptoError::Random`] si la source d'entropie refuse ou échoue aux
+    /// contrôles de santé ([`Generator::fill`]).
     #[cfg(feature = "random")]
-    pub fn random(rng: &mut dyn RandomSource) -> Result<Self, CryptoError> {
+    pub fn random<S: EntropySource>(rng: &mut Generator<S>) -> Result<Self, CryptoError> {
         let mut key = Self::zeroed();
-        crate::rng::fill_checked(rng, key.0.as_mut_slice())?;
+        rng.fill(key.0.as_mut_slice())?;
         Ok(key)
     }
 

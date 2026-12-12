@@ -13,6 +13,7 @@ Depuis 0.3.0, chacune n'est tirée que par sa fonctionnalité (colonne
 | Crate | Version | Licence | Fonctionnalité | Rôle | Audit publié |
 |---|---|---|---|---|---|
 | `chacha20poly1305` | =0.11.0 | MIT OR Apache-2.0 | `aead` | XChaCha20-Poly1305 | NCC Group, 2020, série 0.3 seulement |
+| `chacha20` | =0.10.2 | MIT OR Apache-2.0 | `random` | ChaCha20 du générateur déterministe (`rng::Generator`) ; la version que `chacha20poly1305` tire déjà | NCC Group, 2020, série 0.3 seulement (même rapport) |
 | `ed25519-dalek` | =3.0.0 | BSD-3-Clause | `sign` | Ed25519 (`verify_strict`, signature) | aucun sourcé à cette version |
 | `curve25519-dalek` | =5.1.0 | BSD-3-Clause | `sign` | décodage canonique (`decompress_rfc8032`), contrôle de torsion | Quarkslab, 2019, série 1.x seulement |
 | `argon2` | =0.6.0 | MIT OR Apache-2.0 | `password` | Argon2id | aucun |
@@ -23,6 +24,7 @@ Depuis 0.3.0, chacune n'est tirée que par sa fonctionnalité (colonne
 
 Fonctions activées : `argon2` sans ses fonctions par défaut, avec `alloc` et
 `zeroize` ; `chacha20poly1305` sans ses fonctions par défaut, avec `zeroize` ;
+`chacha20` sans ses fonctions par défaut, avec `cipher` et `zeroize` ;
 `zeroize` avec `alloc` ; `ed25519-dalek` sans ses fonctions par défaut, avec
 `fast` (tables précalculées de la base) et `zeroize` (les mêmes que Géode) ;
 `curve25519-dalek` sans ses fonctions par défaut. Avis RustSec connus des
@@ -37,7 +39,7 @@ Sources de l'état d'audit : [conception,
 Toutes du projet RustCrypto, sous MIT OR Apache-2.0 : `aead` 0.6.1,
 `base64ct` 1.8.3, `blake2` 0.11.0 (interne à Argon2 ; aussi dépendance de
 test directe, pour recalculer la clé d'Argon2id depuis un bloc rendu), `block-buffer` 0.12.2,
-`cfg-if` 1.0.5, `chacha20` 0.10.2, `cipher` 0.5.2, `cmov` 0.5.4,
+`cfg-if` 1.0.5, `cipher` 0.5.2, `cmov` 0.5.4,
 `cpufeatures` 0.3.2, `crypto-common` 0.2.2, `ctutils` 0.4.9, `digest`
 0.11.3, `hmac` 0.13.0, `hybrid-array` 0.4.16, `inout` 0.2.6, `poly1305`
 0.9.1, `typenum` 1.20.1, `universal-hash` 0.6.1 ; pour Ed25519,

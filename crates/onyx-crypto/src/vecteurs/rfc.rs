@@ -1,4 +1,5 @@
-//! RFC 8439 §2.8.2 (ChaCha20-Poly1305 à nonce de 12 octets), RFC 5869
+//! RFC 8439 §2.8.2 (ChaCha20-Poly1305 à nonce de 12 octets),
+//! draft-irtf-cfrg-xchacha-03 §A.3.1 (XChaCha20-Poly1305, scellé), RFC 5869
 //! annexe A (HKDF-SHA-256), RFC 9106 §5.3 (Argon2id complet), RFC 8032 §7.1
 //! (Ed25519 nu, TEST 1 à 3), par les primitives nues.
 
@@ -6,7 +7,7 @@
 mod aead {
     use super::super::hex;
     use crate::Key32;
-    use crate::aead::chacha20poly1305_for_vectors;
+    use crate::aead::{chacha20poly1305_for_vectors, seal_for_vectors};
 
     fn key(s: &str) -> Key32 {
         Key32::from_bytes(hex(s).try_into().unwrap())
@@ -24,6 +25,24 @@ mod aead {
         let expected = hex(
             "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116\
          1ae10b594f09e26a7e902ecbd0600691",
+        );
+        assert_eq!(sealed, expected);
+    }
+
+    /// draft-irtf-cfrg-xchacha-03, §A.3.1 : `seal` sous le nonce du vecteur
+    /// (l'ouverture du même vecteur est rejouée par l'interface publique,
+    /// `tests/vecteurs.rs`).
+    #[test]
+    fn xchacha_draft_a31_seal() {
+        let nonce: [u8; 24] = hex("404142434445464748494a4b4c4d4e4f5051525354555657")
+            .try_into()
+            .unwrap();
+        let sealed = seal_for_vectors(&key(KEY), &nonce, &hex(AAD), &hex(PLAIN)).unwrap();
+        let expected = hex(
+            "bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c21396cbb\
+             731c7f1b0b4aa6440bf3a82f4eda7e39ae64c6708c54c216cb96b72e1213b452\
+             2f8c9ba40db5d945b11b69b982c1bb9e3f3fac2bc369488f76b2383565d3fff9\
+             21f9664c97637da9768812f615c68b13b52ec0875924c1c7987947deafd8780acf49",
         );
         assert_eq!(sealed, expected);
     }

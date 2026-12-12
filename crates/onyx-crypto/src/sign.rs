@@ -33,9 +33,9 @@ use alloc::vec::Vec;
 use core::fmt;
 use curve25519_dalek::edwards::CompressedEdwardsY;
 
-#[cfg(feature = "random")]
-use crate::RandomSource;
 use crate::{CryptoError, Domain, Key32, scrub_stack};
+#[cfg(feature = "random")]
+use crate::{EntropySource, Generator};
 
 /// Longueur d'une clé publique Ed25519.
 pub const ED25519_PUBLIC_LEN: usize = 32;
@@ -153,9 +153,10 @@ impl SigningKey {
     /// Clé tirée de `rng` (avec la fonctionnalité `random`).
     ///
     /// # Errors
-    /// [`CryptoError::Random`] si la source refuse.
+    /// [`CryptoError::Random`] si la source d'entropie refuse ou échoue aux
+    /// contrôles de santé.
     #[cfg(feature = "random")]
-    pub fn random(rng: &mut dyn RandomSource) -> Result<Self, CryptoError> {
+    pub fn random<S: EntropySource>(rng: &mut Generator<S>) -> Result<Self, CryptoError> {
         let seed = Key32::random(rng)?;
         Ok(Self::from_seed(&seed))
     }

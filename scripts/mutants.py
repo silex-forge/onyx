@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Mutants écrits à la main (relectures M-9 et onyx-review-2). Chaque mutant
+retire une correction ou un contrôle : un balayage de pile, un effacement, un
+plafond, un cadrage, une vérification stricte. `cargo mutants` n'engendre pas
+ces mutants-là (il remplace des corps de fonction et des opérateurs). Les
+tests nommés doivent tuer chaque mutant, dans l'un au moins de ses profils.
+
+Règles :
+
+- un mutant n'est « tué » que si un test **échoue** (ligne `test result:
+  FAILED`) ; tout autre échec (construction, disque plein, écriture refusée,
+  délai, nombre de résultats inattendu) arrête le script en erreur, sans rien
+  conclure ;
+- la version non mutée doit d'abord passer, pour chaque couple (profil,
+  tests) employé, et son nombre de résultats sert de référence ;
+- le fichier muté est toujours restauré, par remplacement atomique (un
+  disque plein ne laisse pas une source tronquée) ;
+- un mutant qui survit fait échouer le script, sauf s'il est dans
+  EQUIVALENTS, avec sa raison ;
+- chaque `cargo` tourne sous un plafond de mémoire virtuelle et un délai : un
+  mutant qui retire une borne doit échouer vite, pas épuiser la machine.
+
+Usage : scripts/mutants.py            (depuis la racine du dépôt)
+        scripts/mutants.py --list     (noms des mutants)
+MUTANTS_FILTER=expression régulière : ne joue que les mutants dont le nom la
+contient (pour itérer ; `check.sh` les joue tous).
+"""
+import os
+import pathlib
+import re
+import resource
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SRC = "crates/onyx-crypto/src/"
+
+DEV, RELEASE = (), ("--release",)
+BOTH = (DEV, RELEASE)
+# Délai et plafond de mémoire virtuelle d'un `cargo test` (rustc compris).
+TIMEOUT_SECONDS = int(os.environ.get("MUTANTS_TIMEOUT", "1200"))
+MEMORY_BYTES = int(os.environ.get("MUTANTS_MEMORY_KIB", str(8 * 1024 * 1024))) * 1024
+
+# Tests qui jugent chaque famille de mutants.
+T_STACK = ("--test", "effacement", "--test", "argon_memoire")
+T_RNG = ("--lib", "--test", "alea")
+T_DOC = ("--doc",)
+
+
+def m(name, file, old, new, tests, profiles=(DEV,)):
+    return {"name": name, "file": SRC + file, "old": old, "new": new,
+            "tests": tests, "profiles": profiles}
+
+
+MUTANTS = [
+    # --- balayages de pile et effacements (relectures I-3, M-8, M-9, N-5)
+    m("M12 balayage retiré de seal", "aead.rs",
+      "    let tag = seal_in_place(key, &nonce.0, aad, &mut out);\n    scrub_stack();",
+      "    let tag = seal_in_place(key, &nonce.0, aad, &mut out);", T_STACK, BOTH),
+    m("balayage retiré de open", "aead.rs",
+      "    let result = open_in_place(key, nonce, aad, plain.expose_mut(), &tag);\n    scrub_stack();",
+      "    let result = open_in_place(key, nonce, aad, plain.expose_mut(), &tag);", T_STACK, BOTH),
+    m("M19 balayage retiré d'argon2id", "argon.rs",
+      "        key.bytes_mut(),\n    );\n    scrub_stack();",
+      "        key.bytes_mut(),\n    );", T_STACK, BOTH),
+    m("M28 balayage retiré de sign", "sign.rs",
+      "        let signature = Signature::from_ed25519(self.signature_bytes(message));\n        scrub_stack();",
+      "        let signature = Signature::from_ed25519(self.signature_bytes(message));", T_STACK, BOTH),
+    m("balayage retiré de from_seed", "sign.rs",
+      "        let key = Self::boxed(seed);\n        scrub_stack();",
+      "        let key = Self::boxed(seed);", T_STACK, BOTH),
+    m("balayage retiré de hkdf_sha512", "kdf.rs",
+      "    let result = framed(domain.label(), salt, ikm, context, key.bytes_mut());\n    scrub_stack();",
+      "    let result = framed(domain.label(), salt, ikm, context, key.bytes_mut());", T_STACK, BOTH),
+    m("M22 PRK non effacé", "kdf.rs", "    prk.as_mut_slice().zeroize();\n", "", T_STACK, BOTH),
+    m("balayage retiré de Generator::new", "rng.rs",
+      "        let result = reseed(&mut generator.state, &mut generator.source);\n        scrub_stack();",
+      "        let result = reseed(&mut generator.state, &mut generator.source);", T_STACK, BOTH),
+    m("balayage retiré de Generator::fill", "rng.rs",
+      "        let result = draw(&mut self.state, &mut self.source, out);\n        scrub_stack();",
+      "        let result = draw(&mut self.state, &mut self.source, out);", T_STACK, BOTH),
+    m("état du générateur non effacé", "rng.rs", "        self.secrets.zeroize();\n", "", T_STACK, BOTH),
+    m("M27 SecretBytes : longueur effacée, capacité non", "secret.rs",
+      "        // Efface toute la capacité, pas seulement la longueur.\n        self.0.zeroize();",
+      "        self.0.as_mut_slice().zeroize();", T_STACK, BOTH),
+    m("Key32 non effacée", "secret.rs",
+      "        let bytes: &mut [u8; 32] = &mut self.0;\n        bytes.zeroize();",
+      "        let bytes: &mut [u8; 32] = &mut self.0;\n        let _ = bytes;", T_STACK, BOTH),
+    m("mémoire d'Argon2id non effacée", "argon.rs",
+      "        self.0.zeroize();\n    }\n}\n\n#[inline(never)]",
+      "    }\n}\n\n#[inline(never)]", T_STACK, BOTH),
+
+    # --- aléa (relectures I-6 et N-A) : le générateur et ses contrôles
+    m("N-A réensemencement qui remplace la clé au lieu de la mêler", "rng.rs",
+      "            *k = b ^ s;", "            *k = s;", T_RNG),
+    m("N-A la clé n'avance pas après une sortie", "rng.rs",
+      "            let [key, _] = &mut state.secrets;\n            *key = next;",
+      "            let _ = &next;", T_RNG),
+    m("N-A numéro du générateur ignoré", "rng.rs",
+      "    for (n, i) in nonce.iter_mut().zip(state.id.to_le_bytes()) {\n        *n = i;\n    }\n",
+      "    nonce.fill(0);\n", T_RNG),
+    m("N-A tirage sans redemander la source", "rng.rs",
+      "        reseed(state, source).and_then(|()| {",
+      "        Ok::<(), CryptoError>(()).and_then(|()| {", T_RNG),
+    m("N-A tirage trop long accepté", "rng.rs",
+      "    let result = if out.len() > MAX_DRAW {", "    let result = if false {", T_RNG),
+    m("N-A sortie non remise à zéro sur refus", "rng.rs",
+      "        Err(_) => out.zeroize(),", "        Err(_) => {}", T_RNG),
+    m("I-6 graine non contrôlée", "rng.rs",
+      "        .and_then(|()| healthy(&seed, state.last_seed()))\n", "", T_RNG),
+    m("I-6 seuil de répétition décalé", "rng.rs",
+      "        weak |= run >= REPETITION_CUTOFF;", "        weak |= run > REPETITION_CUTOFF;", T_RNG),
+    m("I-6 seuil de proportion décalé", "rng.rs",
+      "count() >= PROPORTION_CUTOFF;", "count() > PROPORTION_CUTOFF;", T_RNG),
+    m("I-6 continuité non contrôlée", "rng.rs",
+      "    weak |= seed.iter().zip(last).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0;\n", "", T_RNG),
+    m("I-6 graine refusée retenue comme précédente", "rng.rs",
+      "    if result.is_ok() {\n        let [key, last_seed] = &mut state.secrets;",
+      "    {\n        let [key, last_seed] = &mut state.secrets;", T_RNG),
+    m("I-4 générateur à numéro choisi offert aux clients", "rng.rs",
+      "    #[cfg(test)]\n    pub(crate) fn numbered_for_vectors(", "    pub fn numbered_for_vectors(", T_DOC),
+    m("I-4 scellement à nonce choisi offert aux clients", "aead.rs",
+      "#[cfg(test)]\npub(crate) fn seal_for_vectors(", "pub fn seal_for_vectors(", T_DOC),
+]
+
+# Mutants équivalents, avec leur raison. Le balayage du tirage, dit
+# équivalent jusqu'en 0.7.1, ne l'était pas (relecture N-5) : une source qui
+# laisse sa réponse dans sa propre pile le montre, et le test le voit.
+EQUIVALENTS = {
+    "M22 PRK non effacé": "le PRK vit dans le cadre de `raw`, que le balayage de `hkdf_sha512` "
+                          "réécrit (mesuré : sans les deux, le PRK reste ; sans l'effacement "
+                          "seul, il n'en reste rien)",
+}
+
+
+class Infrastructure(Exception):
+    """Échec qui n'est pas celui d'un test : rien n'est conclu."""
+
+
+def limit_memory():
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_BYTES, MEMORY_BYTES))
+
+
+def run(profile, tests):
+    """Lance les tests ; rend (un test échoue ?, nombre de résultats).
+
+    `Infrastructure` si la commande échoue sans qu'un test ait échoué, ou
+    réussit sans que tous ses résultats soient verts.
+    """
+    command = ["cargo", "test", "--locked", "-q", *profile, "-p", "onyx-crypto",
+               "--all-features", *tests, "--", "--test-threads=1"]
+    try:
+        done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
+                              timeout=TIMEOUT_SECONDS, preexec_fn=limit_memory)
+    except subprocess.TimeoutExpired as error:
+        raise Infrastructure(f"{' '.join(command)} : plus de {TIMEOUT_SECONDS} s") from error
+    results = [l for l in done.stdout.splitlines() if l.startswith("test result: ")]
+    failed = [l for l in results if l.startswith("test result: FAILED")]
+    if done.returncode != 0 and failed:
+        return True, len(results)
+    if done.returncode == 0 and results and not failed and all(
+            l.startswith("test result: ok") for l in results):
+        return False, len(results)
+    tail = "\n".join((done.stdout + done.stderr).splitlines()[-15:])
+    raise Infrastructure(f"cargo test {' '.join(profile + tests)} : code {done.returncode}, "
+                         f"{len(results)} résultats\n{tail}")
+
+
+def write_atomically(path, text):
+    tmp = path.with_name(path.name + ".mutant-tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def selected():
+    names = [x["name"] for x in MUTANTS]
+    if len(set(names)) != len(names):
+        sys.exit("deux mutants portent le même nom")
+    unknown = set(EQUIVALENTS) - set(names)
+    if unknown:
+        sys.exit(f"équivalents sans mutant : {sorted(unknown)}")
+    pattern = os.environ.get("MUTANTS_FILTER", "")
+    chosen = [x for x in MUTANTS if re.search(pattern, x["name"])]
+    if not chosen:
+        sys.exit(f"aucun mutant ne correspond à « {pattern} »")
+    return chosen
+
+
+def main():
+    mutants = selected()
+    if sys.argv[1:] == ["--list"]:
+        print("\n".join(x["name"] for x in mutants))
+        return
+    # Référence : la version non mutée, pour chaque couple employé.
+    expected = {}
+    for mutant in mutants:
+        for profile in mutant["profiles"]:
+            key = (profile, mutant["tests"])
+            if key not in expected:
+                failed, count = run(profile, mutant["tests"])
+                if failed:
+                    sys.exit(f"version non mutée : un test échoue déjà ({' '.join(profile + mutant['tests'])})")
+                expected[key] = count
+    failures, killed_count, equivalent_count = [], 0, 0
+    for mutant in mutants:
+        name, path = mutant["name"], ROOT / mutant["file"]
+        original = path.read_text(encoding="utf-8")
+        if original.count(mutant["old"]) != 1:
+            failures.append(f"{name} : motif introuvable ou ambigu dans {mutant['file']}")
+            continue
+        verdicts = []
+        try:
+            write_atomically(path, original.replace(mutant["old"], mutant["new"]))
+            for profile in mutant["profiles"]:
+                failed, count = run(profile, mutant["tests"])
+                if not failed and count != expected[(profile, mutant["tests"])]:
+                    raise Infrastructure(f"{name} : {count} résultats, "
+                                         f"{expected[(profile, mutant['tests'])]} attendus")
+                verdicts.append((("release" if profile else "test"), failed))
+        finally:
+            write_atomically(path, original)
+            if path.read_text(encoding="utf-8") != original:
+                sys.exit(f"{mutant['file']} non restauré : `git checkout -- {path}`")
+        killed = any(failed for _, failed in verdicts)
+        text = ", ".join(f"{p} {'tué' if k else 'survit'}" for p, k in verdicts)
+        tag = " (équivalent)" if name in EQUIVALENTS else ""
+        print(f"{name}{tag} : {text}", flush=True)
+        if name in EQUIVALENTS:
+            equivalent_count += 1
+            if killed:
+                failures.append(f"{name} : dit équivalent, mais un test le tue")
+        elif killed:
+            killed_count += 1
+        else:
+            failures.append(f"{name} : survit")
+    if failures:
+        print("\n".join(failures), file=sys.stderr)
+        sys.exit(1)
+    print(f"mutants : {killed_count} tués, {equivalent_count} équivalents dits tels, "
+          f"0 survivant, sur {len(mutants)}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Infrastructure, OSError) as error:
+        sys.exit(f"mutants interrompus, rien n'est conclu : {error}")

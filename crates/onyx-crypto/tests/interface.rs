@@ -8,13 +8,12 @@ use onyx_crypto::Domain;
 
 #[cfg(feature = "aead")]
 mod nonce {
-    use onyx_crypto::{CryptoError, Key32, RandomError, RandomSource, aead};
+    use onyx_crypto::{CryptoError, EntropySource, Generator, Key32, RandomError, aead};
 
-    /// Source qui rend des octets fixés, puis refuse (la sonde des tests de
-    /// santé compte : elle est fournie par l'appelant du test).
+    /// Source qui rend des octets fixés, puis refuse.
     struct Fixed(Vec<u8>);
 
-    impl RandomSource for Fixed {
+    impl EntropySource for Fixed {
         fn fill(&mut self, out: &mut [u8]) -> Result<(), RandomError> {
             if self.0.len() < out.len() {
                 return Err(RandomError);
@@ -26,12 +25,15 @@ mod nonce {
         }
     }
 
+    /// Le nonce se lit avant le chiffrement, et ce n'est jamais la réponse
+    /// de la source telle quelle (relecture N-A) : il sort du générateur.
     #[test]
-    fn nonce_comes_from_the_source_and_is_read_before_sealing() {
-        let mut rng = Fixed((0u8..40).collect());
+    fn nonce_is_read_before_sealing_and_is_not_the_source_answer() {
+        let mut rng = Generator::new(Fixed((0u8..64).collect())).unwrap();
         let nonce = aead::Nonce::random(&mut rng).unwrap();
         let bytes = *nonce.bytes();
-        assert_eq!(bytes.to_vec(), (0u8..24).collect::<Vec<_>>());
+        assert_ne!(bytes.to_vec(), (0u8..24).collect::<Vec<_>>());
+        assert_ne!(bytes.to_vec(), (32u8..56).collect::<Vec<_>>());
         let key = Key32::from_bytes([1; 32]);
         let sealed = aead::seal(&key, nonce, b"aad", b"clair de test").unwrap();
         let opened = aead::open(&key, &bytes, b"aad", &sealed).unwrap();
@@ -40,7 +42,8 @@ mod nonce {
 
     #[test]
     fn nonce_refused_without_entropy() {
-        let mut rng = Fixed(vec![0; 23]);
+        // Une graine pour créer le générateur, 31 octets ensuite : refus.
+        let mut rng = Generator::new(Fixed((0u8..63).collect())).unwrap();
         assert_eq!(
             aead::Nonce::random(&mut rng).err(),
             Some(CryptoError::Random)
@@ -49,7 +52,8 @@ mod nonce {
 
     #[test]
     fn nonce_debug_hides_nothing_secret_but_shows_nothing_either() {
-        let nonce = aead::Nonce::random(&mut Fixed((9u8..49).collect())).unwrap();
+        let mut rng = Generator::new(Fixed((9u8..73).collect())).unwrap();
+        let nonce = aead::Nonce::random(&mut rng).unwrap();
         assert_eq!(format!("{nonce:?}"), "Nonce(…)");
     }
 }

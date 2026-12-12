@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.7.1"
+version = "0.8.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/silex-forge/onyx"
@@ -23,6 +23,9 @@ publish = false
 # un bloc libéré (relecture I-1) ; c'est la version qu'`argon2` tire déjà.
 blake2 = { version = "=0.11.0", default-features = false }
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+# `chacha20` : le générateur déterministe de `rng` ; c'est la version que
+# `chacha20poly1305` tire déjà.
+chacha20 = { version = "=0.10.2", default-features = false, features = ["cipher", "zeroize"] }
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["zeroize"] }
 # Ed25519 : les versions et fonctions de Géode (`fast` : tables précalculées
 # de la base, signature plus rapide ; `zeroize` : clé secrète effacée).

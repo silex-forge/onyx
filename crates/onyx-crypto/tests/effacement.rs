@@ -10,7 +10,8 @@
     clippy::expect_used,
     clippy::panic,
     clippy::indexing_slicing,
-    clippy::arithmetic_side_effects
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation
 )]
 #![cfg(not(miri))]
 
@@ -22,19 +23,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use onyx_crypto::{Key32, SecretBytes};
 
-#[allow(dead_code)]
-mod commun;
-
 /// Motif reconnaissable : 32 octets qu'aucun autre bloc ne contient.
 const MARK: u8 = 0xa7;
 
 /// Allocateur qui, pendant une mesure, compte les blocs libérés contenant
-/// encore 32 octets du motif.
+/// encore l'aiguille de 16 octets surveillée (par défaut, le motif).
 struct Watch;
 
 // Seul le fil qui mesure regarde : les autres tests tournent en parallèle.
 thread_local! {
     static WATCHING: Cell<bool> = const { Cell::new(false) };
+    static NEEDLE: Cell<[u8; 16]> = const { Cell::new([MARK; 16]) };
 }
 static DIRTY: AtomicUsize = AtomicUsize::new(0);
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -48,7 +47,8 @@ unsafe impl GlobalAlloc for Watch {
         if WATCHING.with(Cell::get) {
             // SAFETY : le bloc est encore à nous jusqu'au `dealloc` système.
             let block = unsafe { std::slice::from_raw_parts(ptr, layout.size()) };
-            if block.windows(32).any(|w| w.iter().all(|b| *b == MARK)) {
+            let needle = NEEDLE.with(Cell::get);
+            if block.windows(16).any(|w| w == needle) {
                 DIRTY.fetch_add(1, Ordering::SeqCst);
             }
         }
@@ -60,12 +60,63 @@ unsafe impl GlobalAlloc for Watch {
 static ALLOCATOR: Watch = Watch;
 
 fn dirty_frees(work: impl FnOnce()) -> usize {
+    dirty_frees_of([MARK; 16], work)
+}
+
+/// Blocs libérés pendant `work` qui contiennent encore `needle`.
+fn dirty_frees_of(needle: [u8; 16], work: impl FnOnce()) -> usize {
     let _guard = SERIAL.lock().unwrap();
     DIRTY.store(0, Ordering::SeqCst);
+    NEEDLE.with(|n| n.set(needle));
     WATCHING.with(|w| w.set(true));
     work();
     WATCHING.with(|w| w.set(false));
     DIRTY.load(Ordering::SeqCst)
+}
+
+/// L'état du générateur (clé courante et dernière graine, un seul tableau
+/// effacé d'un geste) ne repart pas à l'allocateur : la dernière graine
+/// acceptée, connue du test, n'est dans aucun bloc libéré.
+#[test]
+#[cfg(feature = "random")]
+fn etat_du_generateur_efface_a_la_liberation() {
+    use onyx_crypto::{EntropySource, Generator, RandomError};
+
+    struct Varied(u8);
+    impl EntropySource for Varied {
+        fn fill(&mut self, out: &mut [u8]) -> Result<(), RandomError> {
+            for (i, b) in out.iter_mut().enumerate() {
+                *b = (i as u8).wrapping_mul(7).wrapping_add(self.0) | 0x80;
+            }
+            self.0 = self.0.wrapping_add(1);
+            Ok(())
+        }
+    }
+    let seed = |n: u8| -> [u8; 16] {
+        core::array::from_fn(|i| (i as u8).wrapping_mul(7).wrapping_add(n) | 0x80)
+    };
+    // Témoin : la graine dans un bloc ordinaire est vue.
+    let witness = || {
+        let mut block = vec![0u8; 80];
+        block[8..24].copy_from_slice(&seed(1));
+        drop(black_box(block));
+    };
+    assert_eq!(dirty_frees_of(seed(1), witness), 1);
+    // Après la création seule, puis après un tirage (la graine retenue est
+    // alors la seconde).
+    assert_eq!(
+        dirty_frees_of(seed(0), || drop(black_box(
+            Generator::new(Varied(0)).unwrap()
+        ))),
+        0
+    );
+    let drawn = || {
+        let mut generator = Generator::new(Varied(0)).unwrap();
+        let mut out = [0u8; 8];
+        generator.fill(&mut out).unwrap();
+        drop(black_box(generator));
+    };
+    assert_eq!(dirty_frees_of(seed(1), drawn), 0);
 }
 
 #[test]
@@ -143,14 +194,13 @@ mod pile {
     use std::mem::MaybeUninit;
 
     #[cfg(feature = "random")]
-    use onyx_crypto::{RandomError, RandomSource};
+    use onyx_crypto::{EntropySource, RandomError};
 
     const STACK: usize = 64 * 1024;
 
-    /// Compte, pour chaque aiguille, ses copies dans les `STACK` octets de
-    /// pile morte sous l'appelant.
+    /// Copie des `STACK` octets de pile morte sous l'appelant.
     #[inline(never)]
-    fn dead_stack_copies(needles: &[[u8; 16]]) -> Vec<usize> {
+    fn dead_stack() -> Vec<u8> {
         let mut area = MaybeUninit::<[u8; STACK]>::uninit();
         let base = area.as_mut_ptr().cast::<u8>();
         let mut bytes = vec![0u8; STACK];
@@ -160,17 +210,25 @@ mod pile {
             *b = unsafe { std::ptr::read_volatile(base.add(i)) };
         }
         black_box(&mut area);
-        needles
+        bytes
+    }
+
+    /// Lance `op`, copie la pile morte qu'il a laissée, puis seulement
+    /// calcule les aiguilles (`needles` peut dépendre de ce qu'`op` a
+    /// produit) et compte les copies de chacune.
+    #[inline(never)]
+    fn measure_then(op: fn(), needles: impl FnOnce() -> Vec<[u8; 16]>) -> Vec<usize> {
+        op();
+        let bytes = dead_stack();
+        needles()
             .iter()
             .map(|n| bytes.windows(16).filter(|w| *w == n).count())
             .collect()
     }
 
     /// Lance `op`, puis mesure la pile morte qu'il a laissée.
-    #[inline(never)]
     fn measure(op: fn(), needles: &[[u8; 16]]) -> Vec<usize> {
-        op();
-        dead_stack_copies(black_box(needles))
+        measure_then(op, || needles.to_vec())
     }
 
     #[cfg_attr(
@@ -186,33 +244,55 @@ mod pile {
         b[..16].try_into().unwrap()
     }
 
-    /// Source de test : un motif fixe écrit directement dans le tampon
-    /// (aucune copie sur la pile de l'appelant).
-    #[cfg(feature = "random")]
+    /// Motif fixe de test (clés et graines des mesures).
     #[cfg_attr(not(any(feature = "aead", feature = "sign")), allow(dead_code))]
-    struct Pattern(u8);
+    fn pattern(seed: u8) -> [u8; 32] {
+        core::array::from_fn(|i| {
+            seed.wrapping_add(u8::try_from(2 * i).unwrap())
+                .wrapping_mul(29)
+                ^ 0xc3
+        })
+    }
+
+    /// Octet `i` de la réponse numéro `call` de [`Leaky`].
+    #[cfg(feature = "random")]
+    fn leaky_byte(call: u32, i: usize) -> u8 {
+        ((call as usize * 97 + i) as u8).wrapping_mul(29) ^ 0xc3
+    }
+
+    /// Source de la preuve `n5` du relecteur (relecture N-5) : elle fabrique
+    /// ses octets dans un bloc de sa propre pile avant de les recopier, comme
+    /// un générateur à blocs, et y laisse donc une copie de chaque réponse,
+    /// à un endroit différent d'un appel à l'autre.
+    #[cfg(feature = "random")]
+    struct Leaky(u32);
 
     #[cfg(feature = "random")]
-    impl RandomSource for Pattern {
+    impl EntropySource for Leaky {
+        #[inline(never)]
         fn fill(&mut self, out: &mut [u8]) -> Result<(), RandomError> {
+            let mut block = MaybeUninit::<[u8; 4096]>::uninit();
+            let base = block.as_mut_ptr().cast::<u8>();
+            let offset = if self.0 == 0 { 64 } else { 2048 };
             for (i, b) in out.iter_mut().enumerate() {
-                *b = self
-                    .0
-                    .wrapping_add(u8::try_from(i % 256).unwrap())
-                    .wrapping_mul(29)
-                    ^ 0xc3;
-                self.0 = self.0.wrapping_add(1);
+                let v = leaky_byte(self.0, i);
+                // SAFETY : écriture dans notre propre bloc de pile.
+                unsafe { std::ptr::write_volatile(base.add(offset + i), v) };
+                *b = v;
             }
+            self.0 += 1;
+            black_box(&mut block);
             Ok(())
         }
     }
 
+    /// Les deux moitiés de la réponse numéro `call` de [`Leaky`].
     #[cfg(feature = "random")]
-    #[cfg_attr(not(any(feature = "aead", feature = "sign")), allow(dead_code))]
-    fn pattern(seed: u8, len: usize) -> Vec<u8> {
-        let mut out = vec![0; len];
-        Pattern(seed).fill(&mut out).unwrap();
-        out
+    fn leaky_needles(call: u32) -> [[u8; 16]; 2] {
+        [
+            core::array::from_fn(|i| leaky_byte(call, i)),
+            core::array::from_fn(|i| leaky_byte(call, 16 + i)),
+        ]
     }
 
     #[cfg(feature = "kdf")]
@@ -288,10 +368,10 @@ mod pile {
     mod aead {
         use std::sync::OnceLock;
 
-        use super::{Pattern, black_box, first16, measure, pattern};
+        use super::{Leaky, black_box, first16, measure, pattern};
         use chacha20poly1305::aead::AeadInOut as _;
         use chacha20poly1305::{KeyInit as _, XChaCha20Poly1305};
-        use onyx_crypto::{Key32, aead};
+        use onyx_crypto::{Generator, Key32, aead};
 
         const PLAIN: &[u8; 64] =
             b"CLAIR-SECRET-0123456789abcdef-CLAIR-SECRET-0123456789abcdef-1234";
@@ -301,23 +381,25 @@ mod pile {
 
         fn key() -> &'static Key32 {
             static KEY: OnceLock<Key32> = OnceLock::new();
-            KEY.get_or_init(|| Key32::random(&mut Pattern(21)).unwrap())
+            KEY.get_or_init(|| Key32::from_bytes(pattern(21)))
         }
 
-        fn sealed() -> &'static [u8] {
-            static SEALED: OnceLock<Vec<u8>> = OnceLock::new();
+        fn fresh_nonce() -> aead::Nonce {
+            let mut rng = Generator::new(Leaky(0)).unwrap();
+            aead::Nonce::random(&mut rng).unwrap()
+        }
+
+        /// Nonce et chiffré d'un scellement fait une fois.
+        fn sealed() -> &'static ([u8; 24], Vec<u8>) {
+            static SEALED: OnceLock<([u8; 24], Vec<u8>)> = OnceLock::new();
             SEALED.get_or_init(|| {
-                let n = aead::Nonce::random(&mut crate::commun::Exact(NONCE.to_vec())).unwrap();
-                aead::seal(key(), n, b"aad", PLAIN).unwrap()
+                let n = fresh_nonce();
+                (*n.bytes(), aead::seal(key(), n, b"aad", PLAIN).unwrap())
             })
         }
 
         fn needles() -> [[u8; 16]; 3] {
-            [
-                first16(&pattern(21, 32)),
-                first16(PLAIN),
-                first16(&PLAIN[32..]),
-            ]
+            [first16(&pattern(21)), first16(PLAIN), first16(&PLAIN[32..])]
         }
 
         /// Témoin : la crate nue, sans balayage.
@@ -331,15 +413,17 @@ mod pile {
             black_box((&buf, tag));
         }
 
+        /// Le nonce est tiré avant : `seal` est la dernière opération.
         #[inline(never)]
         fn seal() {
-            let n = aead::Nonce::random(&mut crate::commun::Exact(NONCE.to_vec())).unwrap();
+            let n = fresh_nonce();
             black_box(aead::seal(key(), n, b"aad", PLAIN).unwrap());
         }
 
         #[inline(never)]
         fn open() {
-            let opened = aead::open(key(), &NONCE, b"aad", sealed()).unwrap();
+            let (nonce, sealed) = sealed();
+            let opened = aead::open(key(), nonce, b"aad", sealed).unwrap();
             black_box(opened.expose());
         }
 
@@ -360,24 +444,70 @@ mod pile {
 
     #[cfg(feature = "random")]
     mod random {
-        use super::{Pattern, black_box, first16, measure, pattern};
-        use onyx_crypto::Key32;
+        use std::sync::atomic::{AtomicPtr, Ordering};
 
+        use super::{Leaky, black_box, leaky_needles, measure, measure_then};
+        use onyx_crypto::{EntropySource as _, Generator, Key32};
+
+        /// Clé tirée par [`draw`], gardée sur le tas pour être lue après la
+        /// mesure (jamais libérée : mesure de test).
+        static DRAWN: AtomicPtr<[u8; 32]> = AtomicPtr::new(std::ptr::null_mut());
+
+        /// Témoin : la source seule, sans Onyx, laisse sa réponse.
         #[inline(never)]
-        fn draw() {
-            let key = Key32::random(&mut Pattern(33)).unwrap();
-            black_box(key.expose());
+        fn source_alone() {
+            let mut out = [0u8; 32];
+            Leaky(0).fill(&mut out).unwrap();
+            black_box(&mut out);
         }
 
-        /// `Key32::random` (tests de santé compris) ne laisse pas la clé.
-        #[test]
-        fn key32_random() {
-            let found = measure(
-                draw,
-                &[first16(&pattern(33, 32)), first16(&pattern(33, 32)[16..])],
+        /// `Generator::new` seul (le générateur n'est pas libéré).
+        #[inline(never)]
+        fn create() {
+            let generator = Generator::new(Leaky(0)).unwrap();
+            std::mem::forget(black_box(generator));
+        }
+
+        /// Un tirage, dernière opération : la clé reste sur le tas.
+        #[inline(never)]
+        fn draw() {
+            let mut generator = Generator::new(Leaky(0)).unwrap();
+            let key = Key32::random(&mut generator).unwrap();
+            DRAWN.store(
+                std::ptr::from_ref(key.expose()).cast_mut(),
+                Ordering::SeqCst,
             );
-            eprintln!("Key32::random (clé×2) : {found:?}");
-            assert_eq!(found, [0; 2], "clé restée dans la pile");
+            std::mem::forget(key);
+            std::mem::forget(generator);
+        }
+
+        /// Relecture N-5 : la source laisse chaque graine dans sa propre
+        /// pile ; le balayage de `Generator::new` et celui de
+        /// `Generator::fill` l'effacent (ces deux balayages ne sont pas des
+        /// mutants équivalents : sans eux, ce test est rouge). Ni la graine
+        /// de la création, ni celle du tirage, ni la clé tirée ne restent.
+        #[test]
+        fn generator_leaves_neither_seed_nor_key() {
+            let witness = measure(source_alone, &leaky_needles(0));
+            let after_create = measure(create, &leaky_needles(0));
+            let after_draw = measure_then(draw, || {
+                // SAFETY : pointeur vers la clé que `draw` a laissée vivante.
+                let key = unsafe { *DRAWN.load(Ordering::SeqCst) };
+                let mut needles = leaky_needles(0).to_vec();
+                needles.extend(leaky_needles(1));
+                needles.push(key[..16].try_into().unwrap());
+                needles.push(key[16..].try_into().unwrap());
+                needles
+            });
+            eprintln!(
+                "générateur (graine×2 ; puis graines×4, clé×2) — source seule : {witness:?} ; new : {after_create:?} ; tirage : {after_draw:?}"
+            );
+            assert!(
+                witness.iter().all(|n| *n > 0),
+                "la mesure ne voit plus la copie que la source laisse"
+            );
+            assert_eq!(after_create, [0; 2], "graine restée après Generator::new");
+            assert_eq!(after_draw, [0; 6], "graine ou clé restée après un tirage");
         }
     }
 
@@ -408,20 +538,26 @@ mod pile {
         }
     }
 
-    #[cfg(all(feature = "sign", feature = "random"))]
+    #[cfg(feature = "sign")]
     mod sign {
         use std::sync::OnceLock;
 
-        use super::{Pattern, black_box, first16, measure, pattern};
-        use onyx_crypto::Domain;
+        use super::{black_box, first16, measure, pattern};
         use onyx_crypto::sign::SigningKey;
+        use onyx_crypto::{Domain, Key32};
         use sha2::Digest as _;
 
         const D: Domain = Domain::new(b"onyx.mesure.signe.v1");
 
         fn key() -> &'static SigningKey {
             static KEY: OnceLock<SigningKey> = OnceLock::new();
-            KEY.get_or_init(|| SigningKey::random(&mut Pattern(11)).unwrap())
+            KEY.get_or_init(|| SigningKey::from_seed(seed()))
+        }
+
+        /// Graine de test, sur le tas avant toute mesure.
+        fn seed() -> &'static Key32 {
+            static SEED: OnceLock<Key32> = OnceLock::new();
+            SEED.get_or_init(|| Key32::from_bytes(pattern(11)))
         }
 
         /// Graine, préfixe de nonce (moitié haute de SHA-512(graine) : qui le
@@ -430,8 +566,8 @@ mod pile {
         /// `r = SHA-512(préfixe ‖ message) mod ℓ`, avant et après réduction
         /// (qui connaît `r` d'une seule signature retrouve la clé).
         fn needles(message: &[u8]) -> [[u8; 16]; 6] {
-            let seed = pattern(11, 32);
-            let h = sha2::Sha512::digest(&seed);
+            let seed = pattern(11);
+            let h = sha2::Sha512::digest(seed);
             let mut scalar: [u8; 32] = h[..32].try_into().unwrap();
             scalar[0] &= 248;
             scalar[31] &= 127;
@@ -455,14 +591,15 @@ mod pile {
         #[inline(never)]
         fn raw_sign() {
             use ed25519_dalek::Signer as _;
-            let seed: [u8; 32] = pattern(11, 32).try_into().unwrap();
-            let key = ed25519_dalek::SigningKey::from_bytes(&seed);
+            let key = ed25519_dalek::SigningKey::from_bytes(seed().expose());
             black_box(key.sign(b"message"));
         }
 
+        /// `SigningKey::random` est `Key32::random` (mesuré dans `random`)
+        /// puis `from_seed`, mesuré ici sur une graine connue.
         #[inline(never)]
         fn create() {
-            let key = SigningKey::random(&mut Pattern(11)).unwrap();
+            let key = SigningKey::from_seed(seed());
             black_box(key.public_key());
         }
 
@@ -471,16 +608,16 @@ mod pile {
             black_box(key().sign(&D, b"message"));
         }
 
-        /// Rien après `SigningKey::random` seul, rien après `sign` seul.
+        /// Rien après `SigningKey::from_seed` seul, rien après `sign` seul.
         #[test]
         fn create_then_sign_separately() {
-            let _ = key();
+            let _ = (key(), seed());
             let framed = onyx_crypto::sign::signed_message(&D, b"message");
             let witness = measure(raw_sign, &needles(b"message"));
             let after_create = measure(create, &needles(&framed));
             let after_sign = measure(sign, &needles(&framed));
             eprintln!(
-                "signature (graine, préfixe×2, scalaire, r brut, r) — crate nue : {witness:?} ; random : {after_create:?} ; sign : {after_sign:?}"
+                "signature (graine, préfixe×2, scalaire, r brut, r) — crate nue : {witness:?} ; from_seed : {after_create:?} ; sign : {after_sign:?}"
             );
             // Témoin : la crate nue laisse le nonce `r` de la signature.
             assert!(
@@ -489,7 +626,7 @@ mod pile {
             );
             assert_eq!(
                 after_create, [0; 6],
-                "secrets restés après SigningKey::random"
+                "secrets restés après SigningKey::from_seed"
             );
             assert_eq!(after_sign, [0; 6], "secrets restés après sign");
         }

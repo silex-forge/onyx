@@ -20,7 +20,8 @@ use curve25519_dalek::traits::IsIdentity;
 use hkdf::Hkdf;
 use onyx_crypto::sign::{self, PublicKey, Signature, SigningKey};
 use onyx_crypto::{
-    CryptoError, Domain, KdfParams, Key32, RandomError, RandomSource, aead, digest, hkdf_sha512,
+    CryptoError, Domain, EntropySource, Generator, KdfParams, Key32, RandomError, aead, digest,
+    hkdf_sha512,
     kdf::{MAX_CONTEXT_PARTS, MAX_IKM_PARTS},
 };
 use sha2::Sha512;
@@ -51,24 +52,23 @@ pub const TARGETS: &[(&str, Target)] = &[
     ("sha256_stream", sha256_stream),
 ];
 
-/// Source d'aléa qui rend exactement ces octets au premier tirage, puis un
-/// motif fixe pour la sonde des tests de santé d'Onyx (vecteurs de test).
-struct Exact<'a>(Option<&'a [u8]>);
+/// Source d'entropie du banc : des octets de la graine du cas (vecteurs de
+/// test).
+struct Seeded<'a>(&'a mut Rng);
 
-impl RandomSource for Exact<'_> {
+impl EntropySource for Seeded<'_> {
     fn fill(&mut self, out: &mut [u8]) -> Result<(), RandomError> {
-        let Some(bytes) = self.0.take() else {
-            for (i, b) in out.iter_mut().enumerate() {
-                *b = u8::try_from(i % 256).unwrap_or(0).wrapping_mul(0x3d) ^ 0xa5;
-            }
-            return Ok(());
-        };
-        if bytes.len() != out.len() {
-            return Err(RandomError);
-        }
-        out.copy_from_slice(bytes);
+        self.0.fill(out);
         Ok(())
     }
+}
+
+/// Nonce frais : un client ne peut pas le choisir, le banc non plus. Le
+/// numéro du générateur dépend de l'ordre des cas dans le processus : un cas
+/// rejoué seul a les mêmes entrées, pas le même nonce.
+fn fresh_nonce(rng: &mut Rng) -> Result<aead::Nonce, CryptoError> {
+    let mut generator = Generator::new(Seeded(rng))?;
+    aead::Nonce::random(&mut generator)
 }
 
 fn fixed<const N: usize>(bytes: &[u8]) -> [u8; N] {
@@ -83,17 +83,17 @@ fn fixed<const N: usize>(bytes: &[u8]) -> [u8; N] {
 /// remplace le chiffré par des octets quelconques), puis ouvre.
 fn aead_open(rng: &mut Rng) -> Result<Verdict, String> {
     let key: [u8; 32] = fixed(&rng.bytes(32));
-    let nonce: [u8; aead::NONCE_LEN] = fixed(&rng.bytes(aead::NONCE_LEN));
     let aad_len = rng.index(64);
     let aad = rng.bytes(aad_len);
     let plain_len = if rng.one_in(8) { 0 } else { rng.index(512) };
     let plain = rng.bytes(plain_len);
-    let n = match aead::Nonce::random(&mut Exact(Some(&nonce))) {
+    let n = match fresh_nonce(rng) {
         Ok(n) => n,
-        // Nonce refusé par les tests de santé (morceau nul ou répété).
+        // Graine refusée par les contrôles de santé (moins de 2⁻³⁴ par cas).
         Err(CryptoError::Random) => return Ok(Verdict::Refused("Random".into())),
         Err(e) => return Err(format!("nonce : {e:?}")),
     };
+    let nonce = *n.bytes();
     let sealed = aead::seal(&Key32::from_bytes(key), n, &aad, &plain)
         .map_err(|e| format!("seal : {e:?}"))?;
     if sealed.len() != plain.len().saturating_add(aead::TAG_LEN) {
@@ -127,11 +127,12 @@ fn aead_open(rng: &mut Rng) -> Result<Verdict, String> {
             }
         }
         _ => {
-            // Greffe : le chiffré d'un autre clair, sous la même clé et le
-            // même nonce, avec l'étiquette de celui-ci (ou l'inverse).
+            // Greffe : le chiffré d'un autre clair, sous la même clé (et un
+            // autre nonce : on ne peut plus le choisir), avec l'étiquette de
+            // celui-ci.
             let other_len = rng.index(512);
             let other = rng.bytes(other_len);
-            if let Ok(n) = aead::Nonce::random(&mut Exact(Some(&nonce)))
+            if let Ok(n) = fresh_nonce(rng)
                 && let Ok(grafted) = aead::seal(&Key32::from_bytes(key), n, &aad, &other)
             {
                 let cut = grafted.len().saturating_sub(aead::TAG_LEN);

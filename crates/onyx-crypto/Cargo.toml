@@ -19,8 +19,9 @@ hash = ["dep:sha2", "dep:subtle"]
 kdf = ["dep:hkdf", "dep:sha2"]
 # Argon2id à paramètres bornés.
 password = ["dep:argon2"]
-# Source d'aléa fournie par l'appelant, clés tirées de l'aléa.
-random = []
+# Source d'entropie fournie par l'appelant, générateur déterministe
+# (ChaCha20), clés tirées de l'aléa.
+random = ["dep:chacha20"]
 # XChaCha20-Poly1305 ; le nonce ne naît que de l'aléa, d'où `random`.
 aead = ["random", "dep:chacha20poly1305"]
 # Ed25519 strict, sous domaine, de forme hybride.
@@ -28,6 +29,7 @@ sign = ["dep:ed25519-dalek", "dep:curve25519-dalek"]
 
 [dependencies]
 argon2 = { workspace = true, optional = true }
+chacha20 = { workspace = true, optional = true }
 chacha20poly1305 = { workspace = true, optional = true }
 curve25519-dalek = { workspace = true, optional = true }
 ed25519-dalek = { workspace = true, optional = true }

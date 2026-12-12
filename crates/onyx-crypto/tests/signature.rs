@@ -260,15 +260,14 @@ fn signing_is_deterministic_and_keys_round_trip() {
 
 #[cfg(feature = "random")]
 mod random {
-    use super::{RFC8032, rfc_key, unhex};
-    use onyx_crypto::sign::SigningKey;
-    use onyx_crypto::{CryptoError, RandomError, RandomSource};
+    use super::D;
+    use onyx_crypto::sign::{self, SigningKey};
+    use onyx_crypto::{CryptoError, EntropySource, Generator, RandomError};
 
-    /// Source qui rend des octets fixés, puis refuse (la sonde des tests de
-    /// santé compte : elle est fournie par l'appelant du test).
+    /// Source qui rend des octets fixés, puis refuse.
     struct Fixed(Vec<u8>);
 
-    impl RandomSource for Fixed {
+    impl EntropySource for Fixed {
         fn fill(&mut self, out: &mut [u8]) -> Result<(), RandomError> {
             if self.0.len() < out.len() {
                 return Err(RandomError);
@@ -280,13 +279,20 @@ mod random {
         }
     }
 
+    /// Deux clés tirées de suite diffèrent, signent et se vérifient ; sans
+    /// entropie pour une graine de plus, c'est un refus.
     #[test]
-    fn random_key_comes_from_the_source_and_refuses_without_entropy() {
-        let seed: [u8; 32] = unhex(RFC8032[0].0);
-        let key = SigningKey::random(&mut Fixed([&seed[..], &[0xa5; 16]].concat())).unwrap();
-        assert_eq!(key.public_key(), rfc_key(0).public_key());
+    fn random_keys_differ_sign_and_refuse_without_entropy() {
+        let mut rng = Generator::new(Fixed((1u8..=96).collect())).unwrap();
+        let a = SigningKey::random(&mut rng).unwrap();
+        let b = SigningKey::random(&mut rng).unwrap();
+        assert_ne!(a.public_key(), b.public_key());
+        for key in [&a, &b] {
+            let signature = key.sign(&D, b"message");
+            sign::verify(&key.public_key(), &D, b"message", &signature).unwrap();
+        }
         assert_eq!(
-            SigningKey::random(&mut Fixed(vec![0; 31])).err(),
+            SigningKey::random(&mut rng).err(),
             Some(CryptoError::Random)
         );
     }

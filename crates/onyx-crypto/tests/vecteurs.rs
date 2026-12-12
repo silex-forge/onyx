@@ -1,7 +1,8 @@
 //! Vecteurs officiels des primitives (format §4, compensation 1).
-//! Sources : draft-irtf-cfrg-xchacha-03 §A.3.1, FIPS 180-4 ; les vecteurs
-//! qui exigent une primitive nue (RFC 8439, 5869, 9106, 8032, Wycheproof)
-//! sont rejoués dans la crate (`src/vecteurs/`). Aucune clé réelle : des vecteurs publics.
+//! Sources : draft-irtf-cfrg-xchacha-03 §A.3.1 (ouverture), FIPS 180-4 ; les
+//! vecteurs qui exigent une primitive nue ou un nonce choisi (scellement du
+//! brouillon XChaCha, RFC 8439, 5869, 9106, 8032, Wycheproof) sont rejoués
+//! dans la crate (`src/vecteurs/`). Aucune clé réelle : des vecteurs publics.
 
 // Tests : les paniques sont les échecs, l'arithmétique et l'indexation
 // portent sur des données construites ici.
@@ -29,12 +30,19 @@ use commun::hex;
 /// XChaCha20-Poly1305 (et ChaCha20-Poly1305 de la RFC 8439).
 #[cfg(feature = "aead")]
 mod aead_vectors {
-    use super::commun::Exact;
     use super::hex;
-    use onyx_crypto::{CryptoError, Key32, aead};
+    use onyx_crypto::{CryptoError, EntropySource, Generator, Key32, RandomError, aead};
 
-    fn nonce_of(bytes: &[u8]) -> aead::Nonce {
-        aead::Nonce::random(&mut Exact(bytes.to_vec())).unwrap()
+    /// Compteur : source de test seulement.
+    struct Counter(u8);
+    impl EntropySource for Counter {
+        fn fill(&mut self, out: &mut [u8]) -> Result<(), RandomError> {
+            for b in out {
+                self.0 = self.0.wrapping_add(1);
+                *b = self.0;
+            }
+            Ok(())
+        }
     }
 
     fn key(s: &str) -> Key32 {
@@ -52,10 +60,9 @@ mod aead_vectors {
 21f9664c97637da9768812f615c68b13b52ec0875924c1c7987947deafd8780acf49";
 
     #[test]
-    fn xchacha_draft_a31_seal_and_open() {
+    fn xchacha_draft_a31_open() {
         let nonce: [u8; 24] = hex(XNONCE).try_into().unwrap();
-        let sealed = aead::seal(&key(KEY), nonce_of(&nonce), &hex(AAD), &hex(PLAIN)).unwrap();
-        assert_eq!(sealed, hex(XSEALED));
+        let sealed = hex(XSEALED);
         let opened = aead::open(&key(KEY), &nonce, &hex(AAD), &sealed).unwrap();
         assert_eq!(opened.expose(), hex(PLAIN).as_slice());
     }
@@ -101,7 +108,6 @@ mod aead_vectors {
 
     #[test]
     fn xchacha_short_input_is_refused_without_panic() {
-        // Nonce quelconque, mais qui passe les tests de santé de l'aléa.
         let nonce: [u8; 24] = core::array::from_fn(|i| u8::try_from(i).unwrap());
         for len in 0..aead::TAG_LEN {
             assert_eq!(
@@ -110,7 +116,10 @@ mod aead_vectors {
             );
         }
         // Chiffré vide (seulement l'étiquette) : valide si l'étiquette l'est.
-        let sealed = aead::seal(&key(KEY), nonce_of(&nonce), b"aad", b"").unwrap();
+        let mut rng = Generator::new(Counter(0)).unwrap();
+        let fresh = aead::Nonce::random(&mut rng).unwrap();
+        let nonce = *fresh.bytes();
+        let sealed = aead::seal(&key(KEY), fresh, b"aad", b"").unwrap();
         assert_eq!(sealed.len(), aead::TAG_LEN);
         assert!(
             aead::open(&key(KEY), &nonce, b"aad", &sealed)

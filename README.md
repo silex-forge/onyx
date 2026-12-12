@@ -6,12 +6,10 @@ système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
 ses projets portent des noms de pierres et vivent sous
 [`silex-forge`](https://github.com/silex-forge).
 
-**État : 0.7.1 — corrections de la relecture adverse : HKDF encadrée sans
-ambiguïté, signatures préfixées, primitives nues retirées de l'interface
-(0.4.0) ; mémoire d'Argon2id effacée et paramètres lus bornés par une
-politique (0.5.0) ; tests de santé de l'aléa (0.6.0) ; secrets sur le tas
-et pile morte mesurée vide dans les deux profils (0.7.0) ; fuzzing
-structuré, contrôle « aucun C » positif et garde étendue à UEFI (0.7.1).** Onyx est sorti, avec son historique, du dépôt du
+**État : 0.8.0 — corrections de la seconde relecture adverse, en cours :
+tout tirage passe par un générateur déterministe interne, et la phrase sur
+l'aléa ne promet plus ce qu'aucun test ne peut tenir (0.8.0). La première
+relecture a été corrigée de 0.4.0 à 0.7.1.** Onyx est sorti, avec son historique, du dépôt du
 coffre de mots de passe [Obsidienne](https://github.com/silex-forge/obsidienne),
 son premier client (0.1.0) ; 0.2.0 a ajouté les signatures et le hachage par
 blocs dont le répertoire d'applications Géode a besoin ; 0.3.0 l'a découpé en
@@ -49,9 +47,21 @@ Ce qui compense, sans remplacer un audit :
 ## Ce qu'Onyx garantit par construction
 
 - **Un nonce ne sert qu'une fois** : `aead::Nonce` ne naît que d'un tirage
-  de 24 octets, ne se copie ni ne se clone, et `seal` le consomme ; le
-  réutiliser ne compile pas. Deux tirages ne diffèrent que si la source
-  tient son contrat (voir plus bas).
+  de 24 octets du générateur d'Onyx, ne se copie ni ne se clone, et `seal`
+  le consomme ; le réutiliser ne compile pas.
+- **Deux tirages d'un même processus ne sont jamais identiques, même si la
+  source d'entropie se répète** : tout tirage (clé, nonce, graine de
+  signature) passe par `rng::Generator`, un générateur déterministe
+  (ChaCha20 à effacement rapide de la clé, la construction d'`arc4random`
+  d'OpenBSD, décrite dans le module `rng`), réensemencé depuis la source à
+  chaque tirage, dont l'état avance à chaque sortie et qui porte un numéro
+  unique dans le processus. Aucune sortie n'est la réponse de la source
+  telle quelle. `tests/alea.rs` rejoue les six sources faibles de la
+  seconde relecture, dont celle qui alterne deux réponses : mille clés et
+  quatre mille tirages, tous différents (depuis 0.8.0).
+- **Sans source, refus** : chaque tirage redemande 32 octets à la source et
+  rend une erreur si elle refuse ; il n'y a aucun repli sur l'état du
+  générateur.
 - **La séparation de domaine est obligatoire et sans ambiguïté** : toute
   dérivation HKDF nomme un `Domain`, et chaque morceau (étiquette, contexte,
   matière d'entrée) est précédé de sa longueur ; deux domaines, deux
@@ -69,21 +79,18 @@ Ce qui compense, sans remplacer un audit :
 - **La pile morte est réécrite, et c'est mesuré dans les deux profils** :
   chaque opération qui touche un secret travaille dans un cadre que
   `scrub_stack` réécrit ensuite. `tests/effacement.rs` lit 64 Kio de pile
-  morte après `hkdf_sha512`, `seal`, `open`, `argon2id`, `Key32::random`,
-  `SigningKey::random` et `sign`, chacune seule, et n'y trouve ni la
-  sortie, ni l'IKM, ni le PRK, ni la clé, ni le clair, ni la graine, ni le
-  préfixe ou le scalaire de signature, ni le nonce `r`, en profil de test
-  comme en profil optimisé (`--release`), sur la machine de mesure
-  (x86_64) ; des témoins montrent que les crates nues en laissent (sortie
-  de HKDF, nonce `r` d'Ed25519, clé et clair de l'AEAD sans optimisation).
-  Des onze mutants qui retirent un balayage ou un effacement, neuf sont
-  tués et deux sont équivalents, dits tels (`scripts/mutants-effacement.py`, depuis
-  0.7.0).
-- **L'aléa refuse sans entropie et refuse le manifestement faible** : toute
-  fonction qui tire de l'aléa rend une erreur si la source fournie par
-  l'appelant refuse, et les tests de santé de `rng::fill_checked` refusent
-  un remplissage partiel, une sortie constante ou répétée et une source qui
-  rend deux fois la même chose (depuis 0.6.0).
+  morte après `hkdf_sha512`, `seal`, `open`, `argon2id`, `Generator::new`,
+  `Key32::random`, `SigningKey::from_seed` et `sign`, chacune seule, et n'y
+  trouve ni la sortie, ni l'IKM, ni le PRK, ni la clé, ni le clair, ni les
+  graines du générateur (même laissées par la source dans sa propre pile),
+  ni la clé tirée, ni la graine de signature, son préfixe, son scalaire ou
+  le nonce `r`, en profil de test comme en profil optimisé (`--release`),
+  sur la machine de mesure (x86_64) ; des témoins montrent que les crates
+  nues en laissent (sortie de HKDF, nonce `r` d'Ed25519, clé et clair de
+  l'AEAD sans optimisation). Chaque mutant écrit à la main qui retire un
+  balayage ou un effacement est tué dans un profil au moins, sauf un,
+  équivalent et dit tel avec sa raison (`scripts/mutants.py`, qui affiche
+  le compte et échoue sur un survivant).
 - **Une signature ne vaut que pour son usage, sa clé et son message** :
   vérification Ed25519 stricte (refus des clés non canoniques, de petit
   ordre ou à composante de torsion, de `S` et de `R` non canoniques), sous
@@ -114,11 +121,23 @@ Ce qui compense, sans remplacer un audit :
   évitent. Le temps constant est celui que promettent les crates, pas une
   mesure.
 - **L'audit** : voir plus haut.
-- **La qualité de l'aléa** : un générateur cloné, restauré d'un instantané
-  ou dupliqué par `fork`, ou une source qui ment avec des octets
-  d'apparence aléatoire, ne se reconnaît pas : ses tirages sont les mêmes
-  que ceux de son jumeau et passent tout test local. Un test l'écrit ;
-  c'est à la source de Silex de ne jamais être dupliquée.
+- **La qualité de l'entropie** : elle est la responsabilité de qui
+  implémente `EntropySource`, sur Silex le service `entropy` du système.
+  **Aucun test statistique ne reconnaît une mauvaise source**, et Onyx ne
+  le promet pas. Ses contrôles de santé (à la manière de SP 800-90B :
+  six octets consécutifs égaux, une même valeur dix fois parmi les
+  trente-deux d'une graine, une graine égale à la précédente) ne voient
+  qu'une panne franche : rien d'écrit, sortie nulle ou constante, moitié
+  du tampon oubliée, deux fois de suite la même réponse. Un compteur, un
+  motif de cinq octets répété, cinq octets oubliés, une source prévisible
+  d'apparence aléatoire passent, et un test l'écrit. Le générateur rend
+  alors des sorties toutes différentes, **pas des sorties imprévisibles** :
+  qui connaît les réponses de la source et le numéro du générateur
+  recalcule tout.
+- **Deux processus clonés** (instantané de machine restauré, `fork`) dont
+  la source rejoue les mêmes réponses rendent la même suite : le numéro du
+  générateur n'est unique que dans un processus. C'est à la source de ne
+  jamais se rejouer.
 - **L'effacement au-delà de ce qui est mesuré** : les registres, les zones
   de sauvegarde du processeur, les pages copiées par le système, une autre
   architecture, un autre compilateur ou d'autres options ne sont pas
@@ -131,7 +150,7 @@ Ce qui compense, sans remplacer un audit :
   séparation de domaine à la dérivation, pas le type, qui sépare les
   usages.
 
-## Ce qu'il y a dedans (0.7.1)
+## Ce qu'il y a dedans (0.8.0)
 
 Chaque famille est une fonctionnalité Cargo ; **aucune n'est active par
 défaut**.
@@ -143,7 +162,7 @@ défaut**.
 | `password` | `argon` | Argon2id v0x13 à paramètres bornés | `argon2` =0.6.0 |
 | `hash` | `digest` | SHA-256 d'un tenant ou en flux, comparaison à temps constant | `sha2`, `subtle` =2.6.1 |
 | `sign` | `sign` | Ed25519 strict, sous domaine, de forme hybride | `ed25519-dalek` =3.0.0, `curve25519-dalek` =5.1.0 |
-| `random` | `rng` | `RandomSource`, fournie par l'appelant ; clés tirées de l'aléa | — |
+| `random` | `rng` | `EntropySource`, fournie par l'appelant ; `Generator` (ChaCha20), d'où sortent clés et nonces | `chacha20` =0.10.2 |
 | (socle) | `secret` | `Key32`, `SecretBytes`, `Domain`, `scrub_stack`, `CryptoError` | `zeroize` =1.9.2 |
 
 La suite, client par client (chiffrement par étendue pour Ardoise, à nonce
@@ -176,17 +195,19 @@ et seulement celles-là :
 ```toml
 [target.x86_64-unknown-none]   # de même pour [target.x86_64-unknown-uefi]
 rustflags = [
+    # random (et donc aead)
+    "--cfg", 'chacha20_backend="soft"',
     # aead
     "--cfg", 'poly1305_backend="soft"',
-    "--cfg", 'chacha20_backend="soft"',
     # sign
     "--cfg", 'curve25519_dalek_backend="serial"',
 ]
 ```
 
 Sans elles, `onyx-crypto` refuse de se construire sur cette cible et affiche
-la marche à suivre, au lieu de laisser rustc planter. `hash`, `kdf`,
-`password` et `random` n'en demandent aucune.
+la marche à suivre, au lieu de laisser rustc planter. `hash`, `kdf` et
+`password` n'en demandent aucune ; `random` exige le moteur portable de
+`chacha20` depuis 0.8.0 (son générateur l'emploie).
 
 ## Vérifier
 

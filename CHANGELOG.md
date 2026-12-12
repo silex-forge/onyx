@@ -1,5 +1,65 @@
 # Journal des versions d'Onyx
 
+## 0.8.0 — 2026-12-12 · « Le générateur »
+
+Seconde relecture adverse (`onyx-review-2`), constat **N-A** (important) et
+ses suites **I-6**, **N-5**, **N-12**. **Rupture d'interface** pour qui tire
+de l'aléa (famille `random`, donc `aead`) ; aucun octet dérivé, signé ou
+chiffré ne change.
+
+- **N-A, le défaut** : les tests de santé de 0.6.0 acceptaient, et rendaient
+  **telles quelles** comme clé et comme nonce, six sources faibles : un
+  compteur `01 02 03…`, un motif de cinq octets, un octet sur deux, sept
+  octets oubliés, un trou de quatorze octets, et une source qui alterne deux
+  réponses (deux fois de suite la même clé et le même nonce,
+  `c1 ^ c2 = p1 ^ p2`). Le README et le journal de 0.6.0 promettaient le
+  contraire (« remplissage partiel à toute longueur », « rend deux fois la
+  même chose »). Aucun test statistique ne reconnaît une mauvaise source :
+  la promesse est retirée.
+- **N-A, la correction** : tout tirage passe par `rng::Generator`,
+  générateur déterministe à ChaCha20 (construction d'`arc4random`
+  d'OpenBSD, effacement rapide de la clé), réensemencé depuis la source à
+  chaque tirage, dont l'état avance à chaque sortie et qui porte un numéro
+  unique dans le processus. Deux réponses identiques de la source ne donnent
+  jamais deux clés ni deux nonces identiques dans un même processus, et
+  aucune sortie n'est la réponse de la source. `tests/alea.rs` rejoue les
+  six sources du relecteur ; un vecteur de la construction est calculé hors
+  du dépôt par OpenSSL ; onze mutants du générateur et de ses contrôles,
+  tous tués.
+- **Sans source, refus** : chaque tirage redemande 32 octets à la source ;
+  aucun repli sur l'état. Un tirage est borné à 65 536 octets.
+- **Contrôles de santé décrits pour ce qu'ils sont** (I-6) : garde minimale
+  à la manière de SP 800-90B sur chaque graine (six octets consécutifs
+  égaux, une valeur dix fois parmi trente-deux, graine égale à la
+  précédente). Ils ne voient qu'une panne franche ; ce qu'ils laissent
+  passer est écrit et testé (`what_the_health_checks_let_through`).
+- **Qui répond de l'entropie** : le trait de la source s'appelle
+  `EntropySource` (ex-`RandomSource`) et le dit : sur Silex, le service
+  `entropy`. Limite écrite : deux processus clonés dont la source rejoue
+  rendent la même suite.
+- **N-5** : le balayage de pile du tirage, dit « mutant équivalent » en
+  0.7.0, ne l'était pas. La source de la preuve du relecteur (elle laisse sa
+  réponse dans sa propre pile) est devenue le test
+  `generator_leaves_neither_seed_nor_key`, rouge sans le balayage de
+  `Generator::new` ou de `Generator::fill`, dans les deux profils. L'état
+  du générateur est effacé à la libération (test à allocateur espion).
+- **N-12** : la source `Exact` des tests, qui imposait un nonce par la
+  source, n'existe plus (c'est précisément ce que le générateur interdit) ;
+  l'avertissement de quatorze combinaisons de fonctionnalités disparaît avec
+  elle. Les vecteurs qui exigent un nonce choisi passent par
+  `aead::seal_for_vectors`, privée et de test seulement.
+- `scripts/mutants-effacement.py` devient `scripts/mutants.py` : treize
+  mutants d'effacement (douze tués, un équivalent dit tel), onze du
+  générateur, deux d'interface ; un survivant ou un « équivalent » tué fait
+  échouer la porte ; délai et plafond de mémoire par mutant.
+- **Ce que les clients doivent changer** : `RandomSource` → `EntropySource` ;
+  `rng::fill_checked` n'existe plus ; `Key32::random`, `Nonce::random` et
+  `SigningKey::random` prennent `&mut Generator<S>` (créé une fois par
+  `Generator::new(source)`, qui peut refuser) ; sur une cible x86_64 sans
+  SSE2, `random` exige `--cfg chacha20_backend="soft"`. `chacha20` =0.10.2
+  devient une dépendance directe (déjà dans l'arbre sous
+  `chacha20poly1305`).
+
 ## 0.7.1 — 2026-12-11 · « Les bords »
 
 Fin des corrections de la relecture adverse `onyx-review-1`. Aucun octet ni
