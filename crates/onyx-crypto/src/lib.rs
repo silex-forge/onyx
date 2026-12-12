@@ -143,4 +143,4 @@ pub use error::CryptoError;
 pub use kdf::hkdf_sha512;
 #[cfg(feature = "random")]
 pub use rng::{EntropySource, Generator, RandomError};
-pub use secret::{Key32, SecretBytes, scrub_stack};
+pub use secret::{Key32, SCRUB_BYTES, SecretBytes, scrub_stack};

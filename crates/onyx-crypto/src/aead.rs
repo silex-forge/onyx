@@ -47,7 +47,8 @@ use chacha20poly1305::{KeyInit, Tag, XChaCha20Poly1305, XNonce};
 use core::fmt;
 use zeroize::Zeroize;
 
-use crate::{CryptoError, EntropySource, Generator, Key32, SecretBytes, scrub_stack};
+use crate::secret::scrubbed;
+use crate::{CryptoError, EntropySource, Generator, Key32, SecretBytes};
 
 /// Longueur d'un nonce.
 pub const NONCE_LEN: usize = 24;
@@ -95,47 +96,33 @@ fn cipher(key: &Key32) -> XChaCha20Poly1305 {
 pub fn seal(key: &Key32, nonce: Nonce, aad: &[u8], plain: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let mut out = Vec::with_capacity(plain.len().saturating_add(TAG_LEN));
     out.extend_from_slice(plain);
-    let tag = seal_in_place(key, &nonce.0, aad, &mut out);
-    scrub_stack();
+    // Tout ce qui touche la clé, dans le cadre que `scrubbed` réécrit.
+    let tag = scrubbed(|| {
+        cipher(key)
+            .encrypt_inout_detached(&XNonce::from(nonce.0), aad, out.as_mut_slice().into())
+            .map(Into::into)
+            .map_err(|_| CryptoError::Length)
+    });
+    finish(&mut out, tag)?;
+    Ok(out)
+}
+
+/// Fin d'un scellement : l'étiquette est ajoutée au chiffré ; si le
+/// chiffrement a échoué, le clair copié dans `out` est remis à zéro avant
+/// que l'appelant ne rende `out` à l'allocateur. Fonction à part parce que
+/// l'échec ne s'obtient pas par [`seal`] (il faudrait un clair de plus de
+/// 256 Gio) : elle est testée seule (relecture N-10).
+fn finish(out: &mut Vec<u8>, tag: Result<[u8; TAG_LEN], CryptoError>) -> Result<(), CryptoError> {
     match tag {
         Ok(tag) => {
             out.extend_from_slice(&tag);
-            Ok(out)
+            Ok(())
         }
         Err(e) => {
-            // Le clair copié ne repart pas tel quel à l'allocateur.
-            out.zeroize();
+            out.as_mut_slice().zeroize();
             Err(e)
         }
     }
-}
-
-/// Tout ce qui touche la clé, dans un cadre que [`scrub_stack`] réécrit.
-#[inline(never)]
-fn seal_in_place(
-    key: &Key32,
-    nonce: &[u8; NONCE_LEN],
-    aad: &[u8],
-    buf: &mut [u8],
-) -> Result<[u8; TAG_LEN], CryptoError> {
-    cipher(key)
-        .encrypt_inout_detached(&XNonce::from(*nonce), aad, buf.into())
-        .map(Into::into)
-        .map_err(|_| CryptoError::Length)
-}
-
-/// Tout ce qui touche la clé, dans un cadre que [`scrub_stack`] réécrit.
-#[inline(never)]
-fn open_in_place(
-    key: &Key32,
-    nonce: &[u8; NONCE_LEN],
-    aad: &[u8],
-    buf: &mut [u8],
-    tag: &Tag,
-) -> Result<(), CryptoError> {
-    cipher(key)
-        .decrypt_inout_detached(&XNonce::from(*nonce), aad, buf.into(), tag)
-        .map_err(|_| CryptoError::Authentication)
 }
 
 /// Déchiffre `sealed` (`chiffré ‖ étiquette`) ; l'étiquette est vérifiée
@@ -157,9 +144,12 @@ pub fn open(
     let (body, tag) = sealed.split_at(split);
     let tag = Tag::try_from(tag).map_err(|_| CryptoError::Authentication)?;
     let mut plain = SecretBytes::copy_of(body);
-    let result = open_in_place(key, nonce, aad, plain.expose_mut(), &tag);
-    scrub_stack();
-    result?;
+    // Tout ce qui touche la clé, dans le cadre que `scrubbed` réécrit.
+    scrubbed(|| {
+        cipher(key)
+            .decrypt_inout_detached(&XNonce::from(*nonce), aad, plain.expose_mut().into(), &tag)
+            .map_err(|_| CryptoError::Authentication)
+    })?;
     Ok(plain)
 }
 
@@ -194,4 +184,31 @@ pub(crate) fn chacha20poly1305_for_vectors(
         .map_err(|_| CryptoError::Length)?;
     out.extend_from_slice(&tag);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Relecture N-10 (mutant I-3f) : si le chiffrement échoue, le clair
+    /// copié est remis à zéro, sur toute sa longueur, avant d'être rendu.
+    #[test]
+    fn failed_seal_erases_the_copied_plaintext() {
+        let mut out = b"CLAIR-SECRET-0123456789abcdef".to_vec();
+        let len = out.len();
+        assert_eq!(
+            finish(&mut out, Err(CryptoError::Length)),
+            Err(CryptoError::Length)
+        );
+        assert_eq!(out, alloc::vec![0u8; len]);
+    }
+
+    /// Sur succès, le chiffré est gardé et l'étiquette le suit.
+    #[test]
+    fn successful_seal_appends_the_tag() {
+        let mut out = b"chiffre".to_vec();
+        assert_eq!(finish(&mut out, Ok([7; TAG_LEN])), Ok(()));
+        assert_eq!(&out[..7], b"chiffre");
+        assert_eq!(&out[7..], &[7; TAG_LEN]);
+    }
 }

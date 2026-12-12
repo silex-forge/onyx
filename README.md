@@ -6,11 +6,12 @@ système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
 ses projets portent des noms de pierres et vivent sous
 [`silex-forge`](https://github.com/silex-forge).
 
-**État : 0.11.0 — corrections de la seconde relecture adverse, en cours :
+**État : 0.12.0 — corrections de la seconde relecture adverse, en cours :
 générateur déterministe interne (0.8.0), paramètres d'Argon2id bornés par
 construction (0.9.0), vérification stricte des signatures prouvée par un
 test et par le fuzzing (0.10.0), sel de HKDF encadré, ce qui **change tous
-les octets dérivés** (0.11.0). La première
+les octets dérivés** (0.11.0), un seul mécanisme d'effacement de la pile et
+une zone réécrite mesurée (0.12.0). La première
 relecture a été corrigée de 0.4.0 à 0.7.1.** Onyx est sorti, avec son historique, du dépôt du
 coffre de mots de passe [Obsidienne](https://github.com/silex-forge/obsidienne),
 son premier client (0.1.0) ; 0.2.0 a ajouté les signatures et le hachage par
@@ -85,8 +86,13 @@ Ce qui compense, sans remplacer un audit :
   qu'un pointeur), sont effacées à la libération sur toute leur capacité,
   ne sont ni `Clone` ni `Copy`, et leur `Debug` ne montre que leur forme.
 - **La pile morte est réécrite, et c'est mesuré dans les deux profils** :
-  chaque opération qui touche un secret travaille dans un cadre que
-  `scrub_stack` réécrit ensuite. `tests/effacement.rs` lit 64 Kio de pile
+  chaque opération qui touche un secret passe par un seul mécanisme
+  (`secret::scrubbed`) : le travail dans un cadre à part, puis `scrub_stack`,
+  qui réécrit 48 Kio de pile (`SCRUB_BYTES`), au moins le double de ce que
+  la plus gourmande des primitives écrit, mesuré par un test dans les deux
+  profils. *Coût* : chaque opération demande 48 Kio de pile en plus de sa
+  primitive. *Limite* : une source d'entropie qui emploierait plus de pile
+  que cette zone n'est pas couverte. `tests/effacement.rs` lit 64 Kio de pile
   morte après `hkdf_sha512`, `seal`, `open`, `argon2id`, `Generator::new`,
   `Key32::random`, `SigningKey::from_seed` et `sign`, chacune seule, et n'y
   trouve ni la sortie, ni l'IKM, ni le PRK, ni la clé, ni le clair, ni les
@@ -95,10 +101,11 @@ Ce qui compense, sans remplacer un audit :
   le nonce `r`, en profil de test comme en profil optimisé (`--release`),
   sur la machine de mesure (x86_64) ; des témoins montrent que les crates
   nues en laissent (sortie de HKDF, nonce `r` d'Ed25519, clé et clair de
-  l'AEAD sans optimisation). Chaque mutant écrit à la main qui retire un
-  balayage ou un effacement est tué dans un profil au moins, sauf un,
-  équivalent et dit tel avec sa raison (`scripts/mutants.py`, qui affiche
-  le compte et échoue sur un survivant).
+  l'AEAD sans optimisation). `scripts/mutants.py` retire tour à tour le
+  mécanisme, chaque appel au mécanisme et les effacements **de sa liste**
+  (elle est dans le script ; ce n'est pas « tous ») : chacun est tué dans un
+  profil au moins, sauf un, équivalent et dit tel avec sa raison ; le script
+  affiche le compte et échoue sur un survivant.
 - **Une signature ne vaut que pour son usage, sa clé et son message** :
   vérification Ed25519 stricte (refus des clés non canoniques, de petit
   ordre ou à composante de torsion, de `S` et de `R` non canoniques), sous
@@ -162,7 +169,7 @@ Ce qui compense, sans remplacer un audit :
   séparation de domaine à la dérivation, pas le type, qui sépare les
   usages.
 
-## Ce qu'il y a dedans (0.11.0)
+## Ce qu'il y a dedans (0.12.0)
 
 Chaque famille est une fonctionnalité Cargo ; **aucune n'est active par
 défaut**.

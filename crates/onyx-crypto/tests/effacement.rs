@@ -213,6 +213,99 @@ mod pile {
         bytes
     }
 
+    /// Octet dont [`paint`] couvre la pile morte.
+    const PAINT: u8 = 0x5c;
+
+    /// Peint les `STACK` octets de pile morte sous l'appelant.
+    #[inline(never)]
+    fn paint() {
+        let mut area = MaybeUninit::<[u8; STACK]>::uninit();
+        let base = area.as_mut_ptr().cast::<u8>();
+        for i in 0..STACK {
+            // SAFETY : écriture dans notre propre cadre.
+            unsafe { std::ptr::write_volatile(base.add(i), PAINT) };
+        }
+        black_box(&mut area);
+    }
+
+    /// Pile morte laissée par `op` sur une pile fraîchement peinte.
+    #[inline(never)]
+    fn painted_then(op: fn()) -> Vec<u8> {
+        paint();
+        op();
+        dead_stack()
+    }
+
+    /// Profondeur de pile, en octets sous l'appelant, qu'`op` a écrite : la
+    /// pile morte peinte qu'il laisse est comparée, du plus profond vers
+    /// l'appelant, à celle que laisse une fonction vide (la comparaison, et
+    /// non la peinture seule, parce que le prologue d'un grand cadre sonde
+    /// chaque page en y écrivant).
+    fn depth(op: fn()) -> usize {
+        let (reference, after) = (painted_then(nothing), painted_then(op));
+        let same = reference
+            .iter()
+            .zip(&after)
+            .take_while(|(a, b)| a == b)
+            .count();
+        STACK - same
+    }
+
+    /// Témoin de [`depth`] : un cadre de 8 Kio écrit en entier.
+    #[inline(never)]
+    fn eight_kib() {
+        let mut area = MaybeUninit::<[u8; 8192]>::uninit();
+        let base = area.as_mut_ptr().cast::<u8>();
+        for i in 0..8192 {
+            // SAFETY : écriture dans notre propre cadre.
+            unsafe { std::ptr::write_volatile(base.add(i), 0x11) };
+        }
+        black_box(&mut area);
+    }
+
+    #[inline(never)]
+    fn nothing() {
+        black_box(());
+    }
+
+    /// Soupçon de la relecture 2, « marge de `SCRUB_BYTES` » : la zone
+    /// réécrite n'était justifiée que par « 4 Kio échouent, 8 Kio passent »
+    /// sur une chaîne. La profondeur de pile que chaque crate nue écrit est
+    /// mesurée ici, dans chaque profil, et la zone doit en faire au moins
+    /// le double : sur une chaîne dont les cadres grossiraient, ce test
+    /// échoue au lieu de laisser un secret sous la zone.
+    #[test]
+    fn scrub_zone_is_twice_the_deepest_bare_crate() {
+        // La mesure mesure : rien, puis un cadre connu.
+        let (empty, known) = (depth(nothing), depth(eight_kib));
+        assert!(empty < 512, "pile écrite par une fonction vide : {empty}");
+        assert!(
+            (8192..8192 + 512).contains(&known),
+            "cadre de 8 Kio mesuré à {known}"
+        );
+        let depths: Vec<(&str, usize)> = vec![
+            #[cfg(feature = "kdf")]
+            ("hkdf", depth(kdf::raw)),
+            #[cfg(feature = "aead")]
+            ("chacha20poly1305", depth(aead::raw_seal)),
+            #[cfg(feature = "password")]
+            ("argon2", depth(argon::raw)),
+            #[cfg(feature = "sign")]
+            ("ed25519-dalek", depth(sign::raw_sign)),
+        ];
+        eprintln!(
+            "profondeur de pile des crates nues : {depths:?} ; zone réécrite : {}",
+            onyx_crypto::SCRUB_BYTES
+        );
+        for (name, d) in depths {
+            assert!(d > 64, "{name} : la mesure ne voit rien ({d})");
+            assert!(
+                2 * d <= onyx_crypto::SCRUB_BYTES,
+                "{name} écrit {d} octets de pile : plus de la moitié de la zone réécrite"
+            );
+        }
+    }
+
     /// Lance `op`, copie la pile morte qu'il a laissée, puis seulement
     /// calcule les aiguilles (`needles` peut dépendre de ce qu'`op` a
     /// produit) et compte les copies de chacune.
@@ -307,7 +400,7 @@ mod pile {
 
         /// Dérivation par la crate `hkdf` nue, sans balayage de la pile.
         #[inline(never)]
-        fn raw() {
+        pub(super) fn raw() {
             let hk = hkdf::Hkdf::<sha2::Sha512>::new(Some(SALT), IKM);
             let mut out = [0u8; 32];
             hk.expand(RAW_INFO, &mut out).unwrap();
@@ -404,7 +497,7 @@ mod pile {
 
         /// Témoin : la crate nue, sans balayage.
         #[inline(never)]
-        fn raw_seal() {
+        pub(super) fn raw_seal() {
             let cipher = XChaCha20Poly1305::new(&(*key().expose()).into());
             let mut buf = *PLAIN;
             let tag = cipher
@@ -522,6 +615,18 @@ mod pile {
             KdfParams::new(65_536, 3, 1).unwrap()
         }
 
+        /// La crate nue, sans balayage (mesure de profondeur).
+        #[inline(never)]
+        pub(super) fn raw() {
+            use argon2::{Algorithm, Argon2, Params, Version};
+            let params = Params::new(65_536, 3, 1, Some(32)).unwrap();
+            let mut out = [0u8; 32];
+            Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+                .hash_password_into(PHRASE, &[5; 16], &mut out)
+                .unwrap();
+            black_box(&mut out);
+        }
+
         #[inline(never)]
         fn ours() {
             let key = argon::argon2id(&params(), PHRASE, &[5; 16]).unwrap();
@@ -589,7 +694,7 @@ mod pile {
 
         /// Témoin : la crate nue, sans balayage.
         #[inline(never)]
-        fn raw_sign() {
+        pub(super) fn raw_sign() {
             use ed25519_dalek::Signer as _;
             let key = ed25519_dalek::SigningKey::from_bytes(seed().expose());
             black_box(key.sign(b"message"));

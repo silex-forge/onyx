@@ -52,7 +52,8 @@ use chacha20::ChaCha20;
 use chacha20::cipher::{KeyIvInit, StreamCipher};
 use zeroize::Zeroize;
 
-use crate::{CryptoError, scrub_stack};
+use crate::CryptoError;
+use crate::secret::scrubbed;
 
 /// La source a refusé de fournir de l'entropie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,8 +167,7 @@ impl<S: EntropySource> Generator<S> {
                 id,
             }),
         };
-        let result = reseed(&mut generator.state, &mut generator.source);
-        scrub_stack();
+        let result = scrubbed(|| reseed(&mut generator.state, &mut generator.source));
         result.map(|()| generator)
     }
 
@@ -182,16 +182,16 @@ impl<S: EntropySource> Generator<S> {
     /// depuis la source. En cas de refus, `out` est remis à zéro et l'état
     /// du générateur ne change pas. La pile est balayée
     /// ([`crate::scrub_stack`]) : ni la graine, ni la clé du générateur, ni
-    /// ce que la source a laissé dans ses propres cadres n'y restent.
+    /// ce que la source a laissé dans ses propres cadres n'y restent, tant
+    /// que la source n'emploie pas plus de pile que la zone réécrite
+    /// ([`crate::SCRUB_BYTES`]) ; au-delà, c'est à elle d'effacer.
     ///
     /// # Errors
     /// [`CryptoError::Random`] si la source refuse ou si sa graine échoue
     /// aux contrôles de santé ; [`CryptoError::Length`] si `out` dépasse
     /// [`MAX_DRAW`] octets.
     pub fn fill(&mut self, out: &mut [u8]) -> Result<(), CryptoError> {
-        let result = draw(&mut self.state, &mut self.source, out);
-        scrub_stack();
-        result
+        scrubbed(|| draw(&mut self.state, &mut self.source, out))
     }
 }
 
@@ -212,7 +212,6 @@ fn stream(state: &State) -> ChaCha20 {
 
 /// Demande une graine à la source, la contrôle, et la mêle à la clé :
 /// `k ← ChaCha20(k)[0..32] ⊕ graine`. Sur refus, l'état ne change pas.
-#[inline(never)]
 fn reseed(state: &mut State, source: &mut dyn EntropySource) -> Result<(), CryptoError> {
     let mut seed = [0u8; SEED_LEN];
     let mut block = [0u8; SEED_LEN];
@@ -239,7 +238,6 @@ fn reseed(state: &mut State, source: &mut dyn EntropySource) -> Result<(), Crypt
 
 /// Réensemence, puis tire : `flux = ChaCha20(k)`, `k ← flux[0..32]`,
 /// sortie `flux[32..]`.
-#[inline(never)]
 fn draw(
     state: &mut State,
     source: &mut dyn EntropySource,

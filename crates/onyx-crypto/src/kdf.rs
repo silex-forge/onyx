@@ -22,8 +22,9 @@
 //! `hkdf` laisse dans ses cadres de pile morts une copie du dernier bloc de
 //! sortie (ticket RustCrypto/KDFs#215) ; les copies de clé que font les
 //! primitives (états HMAC, tableaux temporaires) y restent aussi. Chaque
-//! dérivation écrit directement dans la [`Key32`] rendue, puis
-//! [`scrub_stack`] réécrit la zone de pile que ces cadres occupaient. La
+//! dérivation écrit directement dans la [`Key32`] rendue, dans le cadre à
+//! part de `scrubbed`, puis [`crate::scrub_stack`] réécrit la zone de pile que
+//! ces cadres occupaient. La
 //! mesure de ce qui reste est le test `effacement` de cette crate.
 
 #[cfg(test)]
@@ -34,7 +35,8 @@ use sha2::Sha256;
 use sha2::Sha512;
 use zeroize::Zeroize;
 
-use crate::{CryptoError, Domain, Key32, scrub_stack};
+use crate::secret::scrubbed;
+use crate::{CryptoError, Domain, Key32};
 
 /// Nombre maximal de morceaux de contexte après l'étiquette du domaine.
 pub const MAX_CONTEXT_PARTS: usize = 7;
@@ -44,7 +46,6 @@ pub const MAX_IKM_PARTS: usize = 7;
 /// HKDF-SHA-512 brute : l'IKM est la concaténation de `ikm`, `info` celle
 /// de `info`, sans encadrement. Les sorties brutes ne servent qu'aux
 /// vecteurs publics ; toute dérivation d'Onyx passe par [`framed`].
-#[inline(never)]
 fn raw(salt: &[u8], ikm: &[&[u8]], info: &[&[u8]], out: &mut [u8]) -> Result<(), CryptoError> {
     let mut extract = HkdfExtract::<Sha512>::new(Some(salt));
     for part in ikm {
@@ -67,7 +68,6 @@ fn le64(len: usize) -> [u8; 8] {
 /// longueur : deux appels différents donnent deux entrées différentes
 /// (injectivité), quelle que soit la façon dont un tiers choisit ses octets,
 /// sel compris.
-#[inline(never)]
 fn framed(
     label: &[u8],
     salt: &[u8],
@@ -129,8 +129,7 @@ pub fn hkdf_sha512(
     context: &[&[u8]],
 ) -> Result<Key32, CryptoError> {
     let mut key = Key32::zeroed();
-    let result = framed(domain.label(), salt, ikm, context, key.bytes_mut());
-    scrub_stack();
+    let result = scrubbed(|| framed(domain.label(), salt, ikm, context, key.bytes_mut()));
     result.map(|()| key)
 }
 
@@ -147,9 +146,7 @@ pub(crate) fn hkdf_sha512_for_vectors(
     info: &[u8],
     out: &mut [u8],
 ) -> Result<(), CryptoError> {
-    let result = raw(salt, &[ikm], &[info], out);
-    scrub_stack();
-    result
+    scrubbed(|| raw(salt, &[ikm], &[info], out))
 }
 
 /// HKDF-SHA-256 de longueur quelconque, pour rejouer les vecteurs publics

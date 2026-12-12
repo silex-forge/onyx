@@ -33,7 +33,8 @@ use alloc::vec::Vec;
 use core::fmt;
 use curve25519_dalek::edwards::CompressedEdwardsY;
 
-use crate::{CryptoError, Domain, Key32, scrub_stack};
+use crate::secret::scrubbed;
+use crate::{CryptoError, Domain, Key32};
 #[cfg(feature = "random")]
 use crate::{EntropySource, Generator};
 
@@ -137,17 +138,12 @@ impl SigningKey {
     /// Clé de cette graine de 32 octets (la clé secrète de la RFC 8032).
     #[must_use]
     pub fn from_seed(seed: &Key32) -> Self {
-        let key = Self::boxed(seed);
-        scrub_stack();
-        key
-    }
-
-    /// Construction dans un cadre que [`scrub_stack`] réécrit.
-    #[inline(never)]
-    fn boxed(seed: &Key32) -> Self {
-        Self(Box::new(ed25519_dalek::SigningKey::from_bytes(
-            seed.expose(),
-        )))
+        // Construite sur le tas, dans le cadre que `scrubbed` réécrit.
+        scrubbed(|| {
+            Self(Box::new(ed25519_dalek::SigningKey::from_bytes(
+                seed.expose(),
+            )))
+        })
     }
 
     /// Clé tirée de `rng` (avec la fonctionnalité `random`).
@@ -177,17 +173,10 @@ impl SigningKey {
     }
 
     fn sign_raw(&self, message: &[u8]) -> Signature {
-        let signature = Signature::from_ed25519(self.signature_bytes(message));
-        scrub_stack();
-        signature
-    }
-
-    /// Signature dans un cadre que [`scrub_stack`] réécrit (clé étendue,
-    /// nonce et scalaire secrets).
-    #[inline(never)]
-    fn signature_bytes(&self, message: &[u8]) -> [u8; ED25519_SIGNATURE_LEN] {
         use ed25519_dalek::Signer as _;
-        self.0.sign(message).to_bytes()
+        // La signature est publique ; le nonce `r` et le scalaire restent
+        // dans le cadre que `scrubbed` réécrit.
+        Signature::from_ed25519(scrubbed(|| self.0.sign(message).to_bytes()))
     }
 }
 

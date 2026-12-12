@@ -77,7 +77,7 @@ client active dans le même arbre (Cargo unifie les fonctionnalités).
 | `sign::SigningKey` | clé secrète Ed25519 (`from_seed`, `random`), effacée, ni `Clone` ni `Copy`, `Debug` muet |
 | `sign::Signature` | moitié Ed25519 de 64 octets ; moitié post-quantique réservée |
 | `SigningKey::sign(domain, message)`, `sign::verify(key, domain, message, signature)` | signature déterministe et vérification stricte du message encadré par `sign::signed_message` |
-| `scrub_stack` | réécrit 16 Kio de pile morte, après chaque dérivation |
+| `scrub_stack`, `SCRUB_BYTES` | réécrit 48 Kio de pile morte, après chaque opération qui touche un secret |
 | `CryptoError` | refus sans donnée : la nature, jamais le détail |
 
 Huit primitives nues (`*_for_vectors`) rejouent les vecteurs publics
@@ -108,7 +108,7 @@ Elles disparaîtront quand de vrais usages, TLS en tête, les remplaceront.
 | I5 bis | Deux tirages d'un même processus ne sont jamais identiques, même si la source se répète ; aucune sortie n'est la réponse de la source | `rng::Generator` (N9) : état qui avance à chaque sortie, numéro unique par générateur | `tests/alea.rs` (`regression_na_*`, `two_generators_fed_the_same_answers_differ_within_a_process`), vecteur calculé par OpenSSL (`construction_like_openssl`), mutants `N-A` de `scripts/mutants.py` |
 | I6 | Une clé ne se copie pas et ne s'imprime pas | ni `Clone`, ni `Copy`, `Debug` réduit à la forme | `compile_fail` (E0599) dans `secret`, `debug_shows_only_the_shape` |
 | I7 | Une clé libérée est effacée, sur toute sa capacité | `Drop` par `zeroize` ; `Key32` et `SigningKey` sur le tas dès leur création | `secret_efface_a_la_liberation`, `secret_efface_sur_toute_sa_capacite` (allocateur qui lit les blocs libérés), `argon_memoire` |
-| I8 | La pile morte ne garde aucun secret d'une opération d'Onyx, en profil de test comme optimisé, sur la machine de mesure | tout ce qui touche un secret dans un cadre `#[inline(never)]`, puis `scrub_stack` ; secrets rangés sur le tas | `effacement::pile::*` dans les deux profils (`check.sh`), `scripts/mutants.py` | `pile_morte_apres_hkdf` (témoin : la crate nue en laisse) |
+| I8 | La pile morte ne garde aucun secret d'une opération d'Onyx, en profil de test comme optimisé, sur la machine de mesure | tout ce qui touche un secret dans le cadre à part de `secret::scrubbed`, puis `scrub_stack` sur 48 Kio ; secrets rangés sur le tas | `effacement::pile::*` et `scrub_zone_is_twice_the_deepest_bare_crate` dans les deux profils (`check.sh`), `scripts/mutants.py` | `pile_morte_apres_hkdf` (témoin : la crate nue en laisse) |
 | I9 | Un chiffré modifié n'est jamais ouvert | étiquette vérifiée avant de rendre le clair | `xchacha_refuses_any_changed_byte`, cible `aead_open` |
 | I10 | Argon2id ne tourne jamais sous ses planchers | `KdfParams` validé à la construction | `kdf_params_bounds`, cible `kdf_params` |
 | I11 | Comparaison de secrets à temps constant | `subtle` | `ct_eq_is_equality`, cible `ct_eq` |
@@ -207,10 +207,32 @@ morte, vidage mémoire).
   `argon2id`, `SigningKey::random` ; une en profil de test après `seal`).
 - **Un cadre pour le secret, un balayage après** : chaque opération publique
   (`hkdf_sha512`, `seal`, `open`, `argon2id`, `Generator::new`,
-  `Generator::fill`, `SigningKey::from_seed`, `sign`) délègue tout ce qui touche un secret à une
-  fonction `#[inline(never)]`, puis appelle `scrub_stack`, qui réécrit 16 Kio
-  sous son appelant, donc le cadre de cette fonction et tous ceux qu'elle a
-  appelés. `seal` efface en outre le clair copié si le chiffrement échoue.
+  `Generator::fill`, `SigningKey::from_seed`, `sign`) passe par un seul
+  mécanisme, `secret::scrubbed` (0.12.0) : le travail dans un cadre à part
+  (`#[inline(never)]`, écrit une fois et non plus dans chaque module), puis
+  `scrub_stack`, qui réécrit `SCRUB_BYTES` = 48 Kio sous son appelant, donc
+  ce cadre et tous ceux qu'il a appelés. La relecture 2 avait trouvé que le
+  retrait de l'`inline(never)` d'`aead.rs`, `argon.rs` et `rng.rs`
+  survivait : il n'y en a plus qu'un, et son retrait comme son remplacement
+  par `inline(always)` sont des mutants tués. `seal` efface en outre le
+  clair copié si le chiffrement échoue : ce chemin, qui demande un clair de
+  plus de 256 Gio, ne se joue pas de bout en bout ; il est isolé dans
+  `aead::finish` et prouvé par un test unitaire
+  (`failed_seal_erases_the_copied_plaintext`, relecture N-10).
+- **Taille de la zone** : jusqu'à 0.11.0 la zone faisait 16 Kio, fixée à
+  l'essai (4 Kio échouaient, 8 Kio passaient). La profondeur de pile écrite
+  par chaque crate nue est maintenant mesurée, dans les deux profils, par
+  `scrub_zone_is_twice_the_deepest_bare_crate` : 20 160 octets pour
+  `chacha20poly1305`, 11 848 pour `argon2`, 7 624 pour `hkdf`, 3 400 pour
+  `ed25519-dalek` en profil de test ; 3 896, 11 864, 2 856 et 2 768 en
+  profil optimisé (rustc 1.96.0, x86_64). 16 Kio étaient donc **moins** que
+  ce que `chacha20poly1305` écrit en profil de test ; aucun secret n'avait
+  été trouvé plus bas, rien ne le garantissait. Le test exige que la zone
+  fasse au moins le double de la plus grande profondeur. *Coût* : 48 Kio de
+  pile par opération, en plus de la primitive ; à compter par les clients à
+  petite pile (Galet, services de Basalte). *Limite* : une autre chaîne, une
+  autre cible ou une source d'entropie plus gourmande que la zone ne sont
+  pas couvertes ; le test le dira pour les deux premières.
 - **Mesure** : `tests/effacement.rs` lit 64 Kio de pile morte après chaque
   opération seule (une opération suivante balaierait les restes de la
   précédente) et y cherche 16 octets de chaque secret : sortie, IKM et PRK
@@ -222,17 +244,17 @@ morte, vidage mémoire).
   sortie (4 en optimisé ; RustCrypto/KDFs#215, [S3]), `ed25519-dalek` nue
   laisse 2 copies du nonce `r`, `chacha20poly1305` nue laisse la clé et le
   clair en profil de test (rien en optimisé).
-- **Mutants** : `scripts/mutants.py`, dans `check.sh`, retire tour à tour
-  les balayages et les effacements de sa liste (treize en 0.8.0 ; la liste
-  est dans le script, elle n'est pas « tous ») : douze sont tués dans un
-  profil au moins ; un est équivalent. L'effacement du PRK (mutant M22 du
+- **Mutants** : `scripts/mutants.py`, dans `check.sh`, mute le mécanisme
+  (balayage retiré, cadre fondu dans l'appelant, `inline(never)` retiré,
+  zone ramenée à 16 puis à 32 Kio), retire chaque appel au mécanisme et les
+  effacements de sa liste (la liste est dans le script, elle n'est pas
+  « tous ») : tous sont tués dans un profil au moins, sauf un, équivalent. L'effacement du PRK (mutant M22 du
   relecteur) est masqué par le balayage de `hkdf_sha512` (mesuré : sans les
   deux, 2 à 3 copies du PRK ; sans l'effacement seul, aucune). Le balayage
   du tirage, dit équivalent en 0.7.0, ne l'était pas (relecture N-5) : une
   source qui fabrique ses octets dans sa propre pile y laisse sa réponse,
   et seul ce balayage l'efface ; `generator_leaves_neither_seed_nor_key`
-  le mesure. `SCRUB_BYTES` (16 Kio) dépasse la profondeur mesurée des
-  primitives.
+  le mesure.
 
 La mémoire de travail d'Argon2id (jusqu'à 256 Mio) est allouée par Onyx
 (`Vec<Block>`), passée à `argon2` par `hash_password_into_with_memory` et

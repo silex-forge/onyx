@@ -17,7 +17,8 @@ use alloc::vec::Vec;
 use argon2::{Algorithm, Argon2, AssociatedData, Block, ParamsBuilder, Version};
 use zeroize::Zeroize;
 
-use crate::{CryptoError, Key32, scrub_stack};
+use crate::secret::scrubbed;
+use crate::{CryptoError, Key32};
 
 /// Mémoire minimale, en Kio (64 Mio : plancher d’Onyx pour toute dérivation
 /// de mot de passe).
@@ -115,7 +116,6 @@ impl Drop for Memory {
     }
 }
 
-#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn run(
     m_kib: u32,
@@ -166,17 +166,18 @@ pub fn argon2id(
         return Err(CryptoError::EmptyPassphrase);
     }
     let mut key = Key32::zeroed();
-    let result = run(
-        params.m_kib,
-        params.t,
-        params.p,
-        passphrase,
-        salt,
-        &[],
-        &[],
-        key.bytes_mut(),
-    );
-    scrub_stack();
+    let result = scrubbed(|| {
+        run(
+            params.m_kib,
+            params.t,
+            params.p,
+            passphrase,
+            salt,
+            &[],
+            &[],
+            key.bytes_mut(),
+        )
+    });
     result.map(|()| key)
 }
 

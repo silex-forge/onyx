@@ -4,6 +4,65 @@
 > de HKDF est encadré et **toutes les clés dérivées par `hkdf_sha512`
 > changent** (comme en 0.4.0). Voir l'entrée 0.11.0.
 
+## 0.12.0 — 2026-12-12 · « La zone mesurée »
+
+Seconde relecture adverse, constats **M-9** (incomplet) et **N-10**, et les
+deux soupçons sur l'effacement (`inline(never)`, marge de `SCRUB_BYTES`).
+Aucun octet ne change ; `SCRUB_BYTES` devient public. **Chaque opération
+demande désormais 48 Kio de pile en plus de sa primitive.**
+
+- **Le soupçon sur `inline(never)`, confirmé** : le retrait de l'attribut
+  dans `aead.rs`, `argon.rs` et `rng.rs` survivait dans les deux profils. La
+  garantie tenait à ce que rustc 1.96.0 n'intègre pas ces fonctions.
+- **La correction** : un seul mécanisme, `secret::scrubbed(travail)`, joue
+  le travail dans un cadre à part (`#[inline(never)]`, écrit une seule
+  fois), puis `scrub_stack`. `hkdf_sha512`, `seal`, `open`, `argon2id`,
+  `Generator::new`, `Generator::fill`, `SigningKey::from_seed` et `sign`
+  passent tous par lui ; les sept `#[inline(never)]` des modules sont
+  retirés. Le mécanisme est muté lui-même (balayage retiré, cadre fondu dans
+  l'appelant par `inline(always)`, `inline(never)` retiré) : trois mutants
+  tués.
+- **Le soupçon sur la marge, confirmé et pire que dit** : `SCRUB_BYTES`
+  valait 16 Kio, fixés à l'essai. La profondeur de pile écrite par chaque
+  crate nue est maintenant mesurée (pile peinte, puis relue, contre une
+  fonction vide de référence) : `chacha20poly1305` écrit **20 160 octets**
+  en profil de test, plus que la zone. Aucun secret n'avait été trouvé sous
+  les 16 Kio, mais rien ne le garantissait.
+- **La correction** : `SCRUB_BYTES` = **48 Kio**, et le test
+  `scrub_zone_is_twice_the_deepest_bare_crate` exige, dans les deux profils,
+  que la zone fasse au moins le double de la plus grande profondeur mesurée
+  (profil de test : `hkdf` 7 624, `chacha20poly1305` 20 160, `argon2`
+  11 848, `ed25519-dalek` 3 400 ; profil optimisé : 2 856, 3 896, 11 864,
+  2 768 ; rustc 1.96.0, x86_64). Deux mutants (zone ramenée à 16 Kio, à
+  32 Kio) sont tués. *Limites, écrites* : la mesure vaut pour cette chaîne
+  et cette machine, et le test échouera ailleurs si la marge n'y est plus ;
+  une source d'entropie qui emploie plus de pile que la zone n'est pas
+  couverte, et c'est alors à elle d'effacer (dit dans la documentation de
+  `Generator::fill`).
+- **N-10, le défaut** : « `seal` efface le clair copié si le chiffrement
+  échoue » n'avait aucun test, et son retrait survivait ; le chemin demande
+  un clair de plus de 256 Gio. **La correction** : la fin de `seal` est une
+  fonction, `finish`, qui reçoit le résultat du chiffrement ; un test
+  unitaire lui remet un échec et vérifie que le clair copié est remis à
+  zéro (`failed_seal_erases_the_copied_plaintext`), un autre que le succès
+  ajoute l'étiquette. Le mutant I-3f est tué. La phrase « chaque balayage et
+  chaque effacement » est retirée de la conception : le script mute **sa
+  liste**, qui est dans le script.
+- **M-9** : « neuf sont tués et deux sont équivalents » comptait pour
+  équivalent un mutant qui ne l'était pas (N-5, corrigé en 0.8.0). État
+  réel : un seul équivalent, l'effacement du PRK de HKDF, masqué par le
+  balayage (sans les deux, 2 à 3 copies du PRK ; sans l'effacement seul,
+  aucune), dit tel avec sa raison dans le script.
+- **Mutants** : `scripts/mutants.py` compte 52 mutants : 51 tués,
+  1 équivalent dit tel, 0 survivant.
+
+### Ce que les clients doivent changer
+
+- **Tous** : compter 48 Kio de pile par opération d'Onyx, en plus de la
+  primitive (Argon2id, Ed25519, AEAD, HKDF, tirage). Un fil à petite pile
+  (Galet, services de Basalte) doit le prévoir.
+- **Obsidienne, Géode** : aucun changement de code.
+
 ## 0.11.0 — 2026-12-12 · « Le sel encadré »
 
 > **RUPTURE DES OCTETS DÉRIVÉS.** Toute clé rendue par `hkdf_sha512` change :

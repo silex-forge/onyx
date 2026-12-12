@@ -6,9 +6,13 @@
 //! laissent dans leurs cadres de pile morts des copies de secrets (états
 //! HMAC, tableaux temporaires, nonce de signature ; ticket
 //! RustCrypto/KDFs#215 pour `hkdf`). Chaque opération d'Onyx fait tout ce qui
-//! touche un secret dans une fonction `#[inline(never)]`, puis appelle
-//! [`scrub_stack`], qui réécrit les cadres de cette fonction et de tout ce
-//! qu'elle a appelé. Les secrets de taille fixe vivent sur le tas dès leur
+//! touche un secret par `scrubbed` : le travail tourne dans un cadre à
+//! part, le seul `#[inline(never)]` de ce mécanisme, puis [`scrub_stack`]
+//! réécrit ce cadre et ceux de tout ce qu'il a appelé. Un seul mécanisme,
+//! donc une seule chose à prouver : le retrait de cet `#[inline(never)]` fait
+//! échouer la mesure en profil optimisé (jusqu'à 0.11.0, chaque module
+//! portait le sien, et le retrait de trois d'entre eux ne se voyait pas,
+//! relecture 2). Les secrets de taille fixe vivent sur le tas dès leur
 //! création : un déplacement ne copie qu'un pointeur. Ce qui est mesuré, et
 //! ce qui ne l'est pas : conception, §5.5.
 
@@ -138,11 +142,18 @@ impl fmt::Debug for SecretBytes {
     }
 }
 
-/// Taille de la zone de pile réécrite par [`scrub_stack`] : plus que la
-/// profondeur cumulée des cadres des primitives mesurée sur l'hôte (test
-/// `effacement`, dans les deux profils).
+/// Taille de la zone de pile réécrite par [`scrub_stack`] : au moins le
+/// double de la plus grande profondeur de pile qu'une primitive écrit,
+/// mesurée dans les deux profils par le test
+/// `scrub_zone_is_twice_the_deepest_bare_crate` (20 160 octets pour
+/// `chacha20poly1305` en profil de test, 11 864 pour `argon2` en profil
+/// optimisé, rustc 1.96.0, x86_64). Jusqu'à 0.11.0 la zone faisait 16 Kio,
+/// moins que ce que `chacha20poly1305` écrit en profil de test : aucun
+/// secret n'y avait été trouvé plus bas, mais rien ne le garantissait
+/// (soupçon de la relecture 2). **Une opération d'Onyx demande donc cette
+/// taille de pile en plus de celle de sa primitive.**
 #[cfg(not(miri))]
-pub const SCRUB_BYTES: usize = 16 * 1024;
+pub const SCRUB_BYTES: usize = 48 * 1024;
 /// Sous Miri, la pile n'a pas de cadres morts à relire (Miri ne
 /// l'interprète pas comme la machine) : la zone est réduite pour que
 /// l'interprétation reste praticable, le code exercé étant le même.
@@ -158,4 +169,39 @@ pub fn scrub_stack() {
     let mut zone = [0xa5u8; SCRUB_BYTES];
     zone.zeroize();
     core::hint::black_box(&zone);
+}
+
+/// Lance `work` dans un cadre à part, puis réécrit la pile que ce cadre et
+/// tout ce qu'il a appelé occupaient ([`scrub_stack`]). `work` ne rend que
+/// ce qui peut traverser la pile : un résultat, une valeur publique, ou un
+/// secret déjà sur le tas.
+#[cfg_attr(
+    not(any(
+        feature = "kdf",
+        feature = "password",
+        feature = "random",
+        feature = "sign"
+    )),
+    allow(dead_code)
+)]
+pub(crate) fn scrubbed<T>(work: impl FnOnce() -> T) -> T {
+    let out = isolated(work);
+    scrub_stack();
+    out
+}
+
+/// Le cadre à part de [`scrubbed`] : jamais fondu dans celui de l'appelant,
+/// que [`scrub_stack`] ne réécrit pas.
+#[inline(never)]
+#[cfg_attr(
+    not(any(
+        feature = "kdf",
+        feature = "password",
+        feature = "random",
+        feature = "sign"
+    )),
+    allow(dead_code)
+)]
+fn isolated<T>(work: impl FnOnce() -> T) -> T {
+    work()
 }
