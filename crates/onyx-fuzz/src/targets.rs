@@ -244,7 +244,9 @@ const KDF_EDGES: &[u32] = &[
     65_535,
     65_536,
     65_537,
+    262_143,
     262_144,
+    262_145,
     1_048_575,
     1_048_576,
     1_048_577,
@@ -259,12 +261,13 @@ fn kdf_value(rng: &mut Rng) -> u32 {
     }
 }
 
-/// `KdfParams::new` accepte exactement les paramètres des bornes d'Onyx.
+/// `KdfParams::new` accepte exactement les paramètres des bornes d'Onyx
+/// (64 à 256 Mio, 3 ou 4 passes, 1 à 4 voies) et refuse tout le reste.
 fn kdf_params(rng: &mut Rng) -> Result<Verdict, String> {
     let (m, t, p) = (kdf_value(rng), kdf_value(rng), kdf_value(rng));
-    // Prédicat écrit autrement : par refus, sans `contains`.
+    // Prédicat écrit autrement : par refus, sans les constantes d'Onyx.
     #[allow(clippy::manual_range_contains)]
-    let refused = m < 64 * 1024 || m > 1024 * 1024 || t < 3 || t > 64 || p == 0 || p > 16;
+    let refused = m < 64 * 1024 || m > 256 * 1024 || t < 3 || t > 4 || p == 0 || p > 4;
     match (KdfParams::new(m, t, p), refused) {
         (Ok(params), false) if (params.m_kib(), params.t(), params.p()) == (m, t, p) => {
             Ok(Verdict::Accepted)

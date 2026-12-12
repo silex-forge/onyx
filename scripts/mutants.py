@@ -45,11 +45,23 @@ MEMORY_BYTES = int(os.environ.get("MUTANTS_MEMORY_KIB", str(8 * 1024 * 1024))) *
 T_STACK = ("--test", "effacement", "--test", "argon_memoire")
 T_RNG = ("--lib", "--test", "alea")
 T_DOC = ("--doc",)
+T_PARAMS = ("--test", "vecteurs")
+T_KDF = ("--test", "vecteurs", "--test", "croisement")
+T_SIGN = ("--test", "signature")
+# Une cible de fuzzing seule, dans le banc `onyx-fuzz` (nom de test en filtre).
+T_FUZZ_VERIFY = ("--lib", "ed25519_verify_alone")
+T_FUZZ_KEY = ("--lib", "ed25519_key_alone")
 
 
-def m(name, file, old, new, tests, profiles=(DEV,)):
+# Le même travail qu'avec `scrubbed(|| …)`, sans cadre à part ni balayage :
+# remplace l'ouverture `scrubbed(|| ` d'un appel, la fermeture reste valide.
+UNSCRUBBED = "Some(()).map_or_else(|| unreachable!(), |()| "
+
+
+def m(name, file, old, new, tests, profiles=(DEV,), package="onyx-crypto"):
+    """Un mutant de `SRC/file`, jugé par les tests `tests` de `package`."""
     return {"name": name, "file": SRC + file, "old": old, "new": new,
-            "tests": tests, "profiles": profiles}
+            "tests": ("-p", package) + tests, "profiles": profiles}
 
 
 MUTANTS = [
@@ -89,6 +101,32 @@ MUTANTS = [
     m("mémoire d'Argon2id non effacée", "argon.rs",
       "        self.0.zeroize();\n    }\n}\n\n#[inline(never)]",
       "    }\n}\n\n#[inline(never)]", T_STACK, BOTH),
+
+    m("I-1b argon2 alloue et rend sa propre mémoire (N-8)", "argon.rs",
+      ".hash_password_into_with_memory(password, salt, out, memory.0.as_mut_slice())",
+      ".hash_password_into(password, salt, out)", T_STACK, BOTH),
+
+    # --- Argon2id : paramètres bornés par construction (relectures I-5, N-4)
+    m("I-5 plafond de mémoire non vérifié", "argon.rs",
+      "        if m_kib > M_KIB_MAX || t > T_MAX || p > P_MAX {",
+      "        if t > T_MAX || p > P_MAX {", T_PARAMS),
+    m("I-5 plafond de passes non vérifié", "argon.rs",
+      "        if m_kib > M_KIB_MAX || t > T_MAX || p > P_MAX {",
+      "        if m_kib > M_KIB_MAX || p > P_MAX {", T_PARAMS),
+    m("I-5 plafond de voies non vérifié", "argon.rs",
+      "        if m_kib > M_KIB_MAX || t > T_MAX || p > P_MAX {",
+      "        if m_kib > M_KIB_MAX || t > T_MAX {", T_PARAMS),
+    m("I-5 plafond de mémoire relevé à 1 Gio", "argon.rs",
+      "pub const M_KIB_MAX: u32 = 262_144;", "pub const M_KIB_MAX: u32 = 1_048_576;", T_PARAMS),
+    m("I-5 plafond de passes relevé à 64", "argon.rs",
+      "pub const T_MAX: u32 = 4;", "pub const T_MAX: u32 = 64;", T_PARAMS),
+    m("I-5 plafond de voies relevé à 16", "argon.rs",
+      "pub const P_MAX: u32 = 4;", "pub const P_MAX: u32 = 16;", T_PARAMS),
+    m("I-5 champs de KdfParams publics", "argon.rs",
+      "pub struct KdfParams {\n    m_kib: u32,\n    t: u32,\n    p: u32,\n}",
+      "pub struct KdfParams {\n    /// Mémoire.\n    pub m_kib: u32,\n    /// Passes.\n    pub t: u32,\n    /// Voies.\n    pub p: u32,\n}", T_DOC),
+    m("M-3 phrase vide acceptée", "argon.rs",
+      "    if passphrase.is_empty() {\n        return Err(CryptoError::EmptyPassphrase);\n    }\n", "", T_PARAMS),
 
     # --- aléa (relectures I-6 et N-A) : le générateur et ses contrôles
     m("N-A réensemencement qui remplace la clé au lieu de la mêler", "rng.rs",
@@ -138,7 +176,10 @@ class Infrastructure(Exception):
 
 
 def limit_memory():
-    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_BYTES, MEMORY_BYTES))
+    # Jamais au-dessus du plafond déjà posé par l'appelant (`ulimit -v`).
+    _, hard = resource.getrlimit(resource.RLIMIT_AS)
+    limit = MEMORY_BYTES if hard == resource.RLIM_INFINITY else min(MEMORY_BYTES, hard)
+    resource.setrlimit(resource.RLIMIT_AS, (limit, hard))
 
 
 def run(profile, tests):
@@ -147,8 +188,8 @@ def run(profile, tests):
     `Infrastructure` si la commande échoue sans qu'un test ait échoué, ou
     réussit sans que tous ses résultats soient verts.
     """
-    command = ["cargo", "test", "--locked", "-q", *profile, "-p", "onyx-crypto",
-               "--all-features", *tests, "--", "--test-threads=1"]
+    command = ["cargo", "test", "--locked", "-q", *profile, "--all-features", *tests,
+               "--", "--test-threads=1"]
     try:
         done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
                               timeout=TIMEOUT_SECONDS, preexec_fn=limit_memory)

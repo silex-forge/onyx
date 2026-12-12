@@ -1,5 +1,57 @@
 # Journal des versions d'Onyx
 
+## 0.9.0 — 2026-12-12 · « Le plafond »
+
+Seconde relecture adverse, constats **I-5** (incomplet), **N-4** et **N-8**.
+**Rupture d'interface** de la famille `password` ; aucun octet dérivé ne
+change (les mêmes paramètres donnent la même clé).
+
+- **I-5 et N-4, le défaut** : le refus des paramètres ruineux lus d'un
+  en-tête passait par un second constructeur, `KdfParams::from_untrusted`,
+  et une `KdfPolicy`. Rien n'obligeait à l'appeler :
+  `KdfParams::new(1 Gio, 64, 16)` rendait le même type, qu'`argon2id`
+  acceptait, et une `KdfPolicy::new(1 Gio, 64, 16)` aussi. Le README rangeait
+  pourtant ce refus sous « garantit par construction ».
+- **La correction** : il n'existe plus qu'un type, `KdfParams`, à champs
+  privés, et qu'un constructeur, `KdfParams::new`, plafonné à **256 Mio,
+  4 passes, 4 voies** (planchers inchangés : 64 Mio, 3 passes, 1 voie).
+  `KdfParams::new(1 Gio, 64, 16)` rend `CryptoError::KdfParams`.
+  `from_untrusted`, `KdfPolicy` et `CryptoError::KdfPolicy` sont retirés :
+  des paramètres lus passent par `new`, comme les autres.
+  `KdfParams::DEFAULT` reste 256 Mio, 3 passes, 4 voies.
+- **Coût mesuré** (plus petite de huit mesures, profil optimisé, un cœur,
+  Intel Core Ultra 9 285H ; les voies sont calculées l'une après l'autre) :
+  **2,13 s au plafond** (256 Mio, 4 passes), 1,52 s pour `DEFAULT`, 0,77 s
+  pour 128 Mio et 3 passes, 0,41 s pour 64 Mio et 3 passes. **Proposé pour
+  une connexion** (moins d'une seconde) : 128 Mio, 3 passes, 4 voies ; rien
+  n'est figé dans Onyx, le client choisit et mesure sur sa cible (test
+  `report_the_cost_of_ceiling_and_login_parameters`, ignoré par défaut parce
+  qu'il n'affirme rien).
+- **N-8, le défaut** : le test de I-1 ne jugeait que la **dernière** grande
+  zone rendue à l'allocateur ; si `argon2` allouait et rendait sa propre
+  mémoire sans l'effacer, puis qu'Onyx rendait la sienne, propre, le test
+  restait vert (mutant I-1b du relecteur, survivant dans les deux profils).
+  L'allocateur espion compte maintenant chaque grande zone rendue et celles
+  qui ne sont pas nulles, garde le dernier bloc de chacune, et un témoin
+  (`spy_judges_every_zone_not_only_the_last`) montre qu'une zone sale suivie
+  d'une zone propre est vue. Le calcul au plafond est joué et jugé de même.
+- **Preuves** : `regression_i5_hostile_parameters_cannot_be_built`,
+  `kdf_params_bounds`, un `compile_fail` sur la construction directe du type,
+  la cible de fuzzing `kdf_params` (prédicat écrit autrement, bornes 262 143
+  à 262 145 ajoutées) ; neuf mutants de plus dans `scripts/mutants.py`
+  (chaque plafond non vérifié, chaque plafond relevé, champs publics, retour
+  à la mémoire d'`argon2`, phrase vide), tous tués.
+
+### Ce que les clients doivent changer
+
+- **Obsidienne** : remplacer `KdfParams::from_untrusted(m, t, p, &politique)`
+  par `KdfParams::new(m, t, p)` ; retirer `KdfPolicy` ; traiter
+  `CryptoError::KdfParams` là où `CryptoError::KdfPolicy` l'était (un seul
+  refus, sous un plancher comme au-dessus d'un plafond). Un coffre créé
+  au-dessus de 256 Mio, 4 passes ou 4 voies ne s'ouvrirait plus : aucun
+  n'existe (plafond du format « v1 », décision du 2026-12-11).
+- **Géode** : rien (`sign`, `hash`).
+
 ## 0.8.0 — 2026-12-12 · « Le générateur »
 
 Seconde relecture adverse (`onyx-review-2`), constat **N-A** (important) et

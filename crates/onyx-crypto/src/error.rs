@@ -11,7 +11,8 @@ pub enum CryptoError {
     /// Étiquette AEAD fausse : chiffré, nonce, données associées ou clé
     /// modifiés, ou chiffré plus court que l'étiquette.
     Authentication,
-    /// Paramètres d’Argon2id hors des bornes d’Onyx.
+    /// Paramètres d’Argon2id hors des bornes d’Onyx (64 à 256 Mio, 3 ou 4
+    /// passes, 1 à 4 voies).
     KdfParams,
     /// Argon2id a échoué (mémoire refusée, entrée trop longue).
     Argon2,
@@ -26,8 +27,6 @@ pub enum CryptoError {
     Signature,
     /// Étiquette de domaine vide.
     EmptyDomain,
-    /// Paramètres d'Argon2id lus au-delà de la politique de l'appelant.
-    KdfPolicy,
     /// Phrase de passe vide.
     EmptyPassphrase,
 }
@@ -43,7 +42,6 @@ impl fmt::Display for CryptoError {
             Self::InvalidKey => "clé publique refusée",
             Self::Signature => "signature refusée",
             Self::EmptyDomain => "domaine vide",
-            Self::KdfPolicy => "paramètres d'Argon2id au-delà de la politique",
             Self::EmptyPassphrase => "phrase de passe vide",
         })
     }

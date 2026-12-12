@@ -5,10 +5,12 @@
 //!   les blocs d'Argon2id et les remet à zéro avant de les rendre, par
 //!   `zeroize` ; `argon2` 0.6.0 rendait sa mémoire telle quelle, et le
 //!   dernier bloc suffit à recalculer la clé (RFC 9106, §3.3).
-//! - **Paramètres lus d'un fichier** (relecture I-5) : un en-tête ne peut
-//!   être authentifié qu'après Argon2id ; ses paramètres passent donc par
-//!   [`KdfParams::from_untrusted`] et une [`KdfPolicy`] que l'appelant fixe,
-//!   refusés **avant** tout calcul s'ils dépassent ses plafonds.
+//! - **Paramètres bornés par construction** (relectures I-5 et N-4) : il
+//!   n'existe qu'un type de paramètres, [`KdfParams`], et qu'une façon de le
+//!   construire, [`KdfParams::new`], qui refuse tout ce qui dépasse 256 Mio,
+//!   4 passes ou 4 voies. Un en-tête ne peut être authentifié qu'après
+//!   Argon2id : ses paramètres, hostiles ou non, passent par ce même
+//!   constructeur, et [`argon2id`] ne peut pas recevoir autre chose.
 //! - **Phrase vide refusée** (relecture M-3).
 
 use alloc::vec::Vec;
@@ -20,20 +22,27 @@ use crate::{CryptoError, Key32, scrub_stack};
 /// Mémoire minimale, en Kio (64 Mio : plancher d’Onyx pour toute dérivation
 /// de mot de passe).
 pub const M_KIB_MIN: u32 = 65_536;
-/// Mémoire maximale, en Kio (1 Gio) : plafond absolu d'un choix local
-/// ([`KdfParams::new`]) ; un paramètre lu passe par une [`KdfPolicy`], bien
-/// plus basse par défaut.
-pub const M_KIB_MAX: u32 = 1_048_576;
+/// Mémoire maximale, en Kio (256 Mio) : plafond d'Onyx, sans exception. Au
+/// plafond des trois paramètres (256 Mio, 4 passes, 4 voies), un essai coûte
+/// environ deux secondes sur la machine de mesure (README) : c'est le plus
+/// qu'un en-tête hostile puisse faire dépenser par ouverture.
+pub const M_KIB_MAX: u32 = 262_144;
 /// Passes minimales.
 pub const T_MIN: u32 = 3;
 /// Passes maximales.
-pub const T_MAX: u32 = 64;
+pub const T_MAX: u32 = 4;
 /// Voies minimales.
 pub const P_MIN: u32 = 1;
 /// Voies maximales.
-pub const P_MAX: u32 = 16;
+pub const P_MAX: u32 = 4;
 
-/// Paramètres d’Argon2id, toujours dans les bornes d’Onyx.
+/// Paramètres d’Argon2id, **toujours** dans les bornes d’Onyx : les champs
+/// sont privés et [`KdfParams::new`] est le seul constructeur. Les mêmes
+/// bornes valent pour un choix local et pour des paramètres lus.
+///
+/// ```compile_fail,E0451
+/// let ruineux = onyx_crypto::KdfParams { m_kib: 1_048_576, t: 64, p: 16 };
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KdfParams {
     m_kib: u32,
@@ -42,48 +51,29 @@ pub struct KdfParams {
 }
 
 impl KdfParams {
-    /// Défaut recommandé : 256 Mio, t = 3, p = 4.
+    /// Défaut d'un coffre : 256 Mio, t = 3, p = 4. Pour une connexion, où
+    /// l'on vise moins d'une seconde, voir les valeurs proposées dans le
+    /// README : elles dépendent de la machine et ne sont pas figées ici.
     pub const DEFAULT: Self = Self {
         m_kib: 262_144,
         t: 3,
         p: 4,
     };
 
-    /// Paramètres validés, **choisis localement** (création d'un coffre, d'un
-    /// export). Des paramètres lus d'un fichier passent par
-    /// [`KdfParams::from_untrusted`].
+    /// Paramètres vérifiés, qu'ils soient choisis ou lus d'un en-tête non
+    /// encore authentifié : refusés avant tout calcul hors des bornes.
     ///
     /// # Errors
-    /// [`CryptoError::KdfParams`] hors des bornes `M_KIB_*`, `T_*`, `P_*`.
+    /// [`CryptoError::KdfParams`] hors de `M_KIB_MIN..=M_KIB_MAX`,
+    /// `T_MIN..=T_MAX` ou `P_MIN..=P_MAX`.
     pub fn new(m_kib: u32, t: u32, p: u32) -> Result<Self, CryptoError> {
-        let ok = (M_KIB_MIN..=M_KIB_MAX).contains(&m_kib)
-            && (T_MIN..=T_MAX).contains(&t)
-            && (P_MIN..=P_MAX).contains(&p);
-        if ok {
-            Ok(Self { m_kib, t, p })
-        } else {
-            Err(CryptoError::KdfParams)
+        if m_kib < M_KIB_MIN || t < T_MIN || p < P_MIN {
+            return Err(CryptoError::KdfParams);
         }
-    }
-
-    /// Paramètres **lus** (en-tête non encore authentifié, export reçu) :
-    /// refusés avant tout calcul s'ils sortent des bornes d'Onyx ou
-    /// dépassent les plafonds de `policy`.
-    ///
-    /// # Errors
-    /// [`CryptoError::KdfParams`] hors des bornes, [`CryptoError::KdfPolicy`]
-    /// au-delà de la politique.
-    pub fn from_untrusted(
-        m_kib: u32,
-        t: u32,
-        p: u32,
-        policy: &KdfPolicy,
-    ) -> Result<Self, CryptoError> {
-        let params = Self::new(m_kib, t, p)?;
-        if m_kib > policy.max_m_kib || t > policy.max_t || p > policy.max_p {
-            return Err(CryptoError::KdfPolicy);
+        if m_kib > M_KIB_MAX || t > T_MAX || p > P_MAX {
+            return Err(CryptoError::KdfParams);
         }
-        Ok(params)
+        Ok(Self { m_kib, t, p })
     }
 
     /// Mémoire, en Kio.
@@ -102,59 +92,6 @@ impl KdfParams {
     #[must_use]
     pub fn p(&self) -> u32 {
         self.p
-    }
-}
-
-/// Plafonds acceptés pour des paramètres d'Argon2id **lus** : ce qu'une
-/// ouverture peut coûter au plus, en mémoire et en temps, avant que l'on
-/// sache si l'en-tête est authentique.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KdfPolicy {
-    max_m_kib: u32,
-    max_t: u32,
-    max_p: u32,
-}
-
-impl KdfPolicy {
-    /// Politique par défaut : les paramètres par défaut d'Onyx et pas
-    /// au-delà (256 Mio, 4 passes, 4 voies), soit quelques secondes au plus
-    /// par essai sur la machine de mesure.
-    pub const DEFAULT: Self = Self {
-        max_m_kib: 262_144,
-        max_t: 4,
-        max_p: 4,
-    };
-
-    /// Politique de l'appelant ; ses plafonds ne dépassent pas les bornes
-    /// absolues d'Onyx et ne descendent pas sous ses planchers.
-    ///
-    /// # Errors
-    /// [`CryptoError::KdfParams`] si un plafond sort des bornes.
-    pub fn new(max_m_kib: u32, max_t: u32, max_p: u32) -> Result<Self, CryptoError> {
-        KdfParams::new(max_m_kib, max_t, max_p)?;
-        Ok(Self {
-            max_m_kib,
-            max_t,
-            max_p,
-        })
-    }
-
-    /// Mémoire maximale acceptée, en Kio.
-    #[must_use]
-    pub fn max_m_kib(&self) -> u32 {
-        self.max_m_kib
-    }
-
-    /// Passes maximales acceptées.
-    #[must_use]
-    pub fn max_t(&self) -> u32 {
-        self.max_t
-    }
-
-    /// Voies maximales acceptées.
-    #[must_use]
-    pub fn max_p(&self) -> u32 {
-        self.max_p
     }
 }
 

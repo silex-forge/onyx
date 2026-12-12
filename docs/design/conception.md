@@ -69,8 +69,7 @@ client active dans le même arbre (Cargo unifie les fonctionnalités).
 | `aead::open(key, nonce, aad, sealed)` | vérifie l'étiquette avant de rendre le clair, en `SecretBytes` |
 | `Domain` | étiquette de séparation de domaine, non vide, `'static` |
 | `hkdf_sha512(domain, salt, ikm, context)` | 32 octets ; IKM = `Σ LE64(\|mᵢ\|) ‖ mᵢ`, `info` = `LE64(\|étiquette\|) ‖ étiquette ‖ Σ LE64(\|cᵢ\|) ‖ cᵢ` (N8) ; sept morceaux d'IKM et sept de contexte au plus |
-| `KdfParams` | paramètres d'Argon2id, toujours dans les bornes (64 Mio à 1 Gio, 3 à 64 passes, 1 à 16 voies) ; `new` pour un choix local, `from_untrusted(m, t, p, &politique)` pour des paramètres lus |
-| `KdfPolicy` | plafonds de l'appelant pour des paramètres lus ; `DEFAULT` = 256 Mio, 4 passes, 4 voies |
+| `KdfParams` | paramètres d'Argon2id, seul type et seul constructeur (`new`), toujours dans les bornes : 64 à 256 Mio, 3 ou 4 passes, 1 à 4 voies, que les paramètres soient choisis ou lus (relectures I-5 et N-4) ; `DEFAULT` = 256 Mio, 3 passes, 4 voies |
 | `argon::argon2id(params, phrase, sel)` | 32 octets ; phrase vide refusée ; mémoire de travail allouée par Onyx et effacée avant d'être rendue |
 | `digest::sha256`, `digest::Sha256Stream` | empreinte d'un tenant, ou en flux (`update` puis `finalize`), indépendante du découpage |
 | `digest::ct_eq` | égalité à temps constant |
@@ -181,14 +180,16 @@ SLH-DSA n'a d'audit publié. Pas de vérification par lot.
 *Menace* : chiffré tronqué, étiquette fausse, nonce ou données associées
 modifiés, longueurs extrêmes, paramètres lus d'un fichier hostile.
 *Défense* : aucun chemin ne panique (lints) ; `open` refuse un chiffré plus
-court que l'étiquette ; Argon2id ne tourne que sur des `KdfParams` validés,
-et des paramètres lus passent par `from_untrusted` et la `KdfPolicy` de
-l'appelant, refusés avant tout calcul (relecture I-5) ; fuzzing à propriétés
-fortes (`aead_open` : un chiffré n'est ouvert que si les quatre entrées sont
-intactes).
-*Limite* : sous la politique par défaut, un en-tête hostile peut encore
-coûter 256 Mio et quatre passes par essai d'ouverture, quelques secondes ;
-un client qui veut moins fixe sa propre `KdfPolicy`.
+court que l'étiquette ; Argon2id ne tourne que sur des `KdfParams`, type à
+champs privés et à constructeur unique, plafonné à 256 Mio, 4 passes et
+4 voies : des paramètres ruineux ne peuvent pas être construits, par aucun
+chemin (relectures I-5 et N-4 ; jusqu'à 0.8.0 le plafond était un second
+constructeur, facultatif) ; fuzzing à propriétés fortes (`aead_open` : un
+chiffré n'est ouvert que si les quatre entrées sont intactes).
+*Limite* : un en-tête hostile peut encore coûter le plafond par essai
+d'ouverture, 256 Mio et quatre passes, soit 2,13 s mesurées sur la machine
+de développement (README) ; un client qui veut moins compare lui-même les
+paramètres lus aux siens avant d'appeler `KdfParams::new`.
 
 ### 5.5 Effacement
 
@@ -231,12 +232,14 @@ morte, vidage mémoire).
   le mesure. `SCRUB_BYTES` (16 Kio) dépasse la profondeur mesurée des
   primitives.
 
-La mémoire de travail d'Argon2id (jusqu'à 1 Gio) est allouée par Onyx
+La mémoire de travail d'Argon2id (jusqu'à 256 Mio) est allouée par Onyx
 (`Vec<Block>`), passée à `argon2` par `hash_password_into_with_memory` et
 remise à zéro par `zeroize` avant d'être rendue, y compris sur erreur ;
 `argon2` 0.6.0 la rendait telle quelle, et son dernier bloc suffisait à
 recalculer la clé (relecture I-1, preuve reprise dans
-`tests/argon_memoire.rs`, hors Miri : allocateur espion du système réel).
+`tests/argon_memoire.rs`, hors Miri : allocateur espion du système réel, qui
+juge **chaque** grande zone rendue et non la dernière seulement, relecture
+N-8).
 *Limite* : la mesure vaut pour une machine (x86_64), une chaîne et des
 options ; registres, zones de sauvegarde du processeur, pages déjà copiées
 par le système, vidages sur panne : c'est au système (Basalte, services marqués secrets) de les tenir.

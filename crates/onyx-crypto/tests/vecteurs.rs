@@ -240,36 +240,47 @@ mod kdf_vectors {
 /// Argon2id et les bornes de ses paramètres.
 #[cfg(feature = "password")]
 mod password_vectors {
-    use onyx_crypto::{CryptoError, KdfParams, KdfPolicy, argon};
+    use onyx_crypto::{CryptoError, KdfParams, argon};
 
-    /// Relecture I-5 (preuve p4b retournée) : 1 Gio × 64 passes lus d'un
-    /// fichier sont refusés avant tout calcul par la politique par défaut ;
-    /// un choix local reste possible.
+    /// Relectures I-5 et N-4 (preuves `p4b` et `n4` retournées) : des
+    /// paramètres ruineux ne peuvent plus être **construits**, par aucun
+    /// chemin ; il n'y a qu'un constructeur, et `argon2id` ne reçoit que ce
+    /// type. Avant 0.9.0, `KdfParams::new(1 Gio, 64, 16)` réussissait.
     #[test]
-    fn regression_i5_hostile_parameters_refused_before_any_work() {
-        assert!(KdfParams::new(1_048_576, 64, 1).is_ok());
-        let p = &KdfPolicy::DEFAULT;
-        for (m, t, par) in [
+    fn regression_i5_hostile_parameters_cannot_be_built() {
+        assert_eq!(
+            KdfParams::new(1_048_576, 64, 16).err(),
+            Some(CryptoError::KdfParams)
+        );
+        for (m, t, p) in [
             (1_048_576, 64, 1),
             (262_145, 3, 1),
             (65_536, 5, 1),
             (65_536, 3, 5),
+            (u32::MAX, 3, 1),
+            (65_536, u32::MAX, 1),
+            (65_536, 3, u32::MAX),
+            (u32::MAX, u32::MAX, u32::MAX),
         ] {
             assert_eq!(
-                KdfParams::from_untrusted(m, t, par, p).err(),
-                Some(CryptoError::KdfPolicy)
+                KdfParams::new(m, t, p).err(),
+                Some(CryptoError::KdfParams),
+                "({m}, {t}, {p})"
             );
         }
-        assert_eq!(
-            KdfParams::from_untrusted(1, 3, 1, p).err(),
-            Some(CryptoError::KdfParams)
-        );
-        let ok = KdfParams::from_untrusted(262_144, 4, 4, p).unwrap();
-        assert_eq!((ok.m_kib(), ok.t(), ok.p()), (262_144, 4, 4));
-        let own = KdfPolicy::new(524_288, 8, 4).unwrap();
-        assert_eq!((own.max_m_kib(), own.max_t(), own.max_p()), (524_288, 8, 4));
-        assert!(KdfParams::from_untrusted(524_288, 8, 4, &own).is_ok());
-        assert_eq!(KdfPolicy::new(1, 3, 1).err(), Some(CryptoError::KdfParams));
+        // Sous un plancher aussi, même quand un autre paramètre dépasse.
+        for (m, t, p) in [(1, 3, 1), (65_536, 2, 1), (65_536, 3, 0), (1, 64, 16)] {
+            assert_eq!(
+                KdfParams::new(m, t, p).err(),
+                Some(CryptoError::KdfParams),
+                "({m}, {t}, {p})"
+            );
+        }
+        // Le plafond lui-même, et le défaut, se construisent.
+        let top = KdfParams::new(262_144, 4, 4).unwrap();
+        assert_eq!((top.m_kib(), top.t(), top.p()), (262_144, 4, 4));
+        let d = KdfParams::DEFAULT;
+        assert_eq!(KdfParams::new(d.m_kib(), d.t(), d.p()), Ok(d));
     }
 
     /// Relecture M-3 : phrase vide refusée.
@@ -287,14 +298,21 @@ mod password_vectors {
         use onyx_crypto::argon::{M_KIB_MAX, M_KIB_MIN, P_MAX, P_MIN, T_MAX, T_MIN};
         assert!(KdfParams::new(M_KIB_MIN, T_MIN, P_MIN).is_ok());
         assert!(KdfParams::new(M_KIB_MAX, T_MAX, P_MAX).is_ok());
+        assert_eq!(
+            (M_KIB_MIN, M_KIB_MAX, T_MIN, T_MAX, P_MIN, P_MAX),
+            (65_536, 262_144, 3, 4, 1, 4)
+        );
         for (m, t, p) in [
             (M_KIB_MIN - 1, T_MIN, P_MIN),
-            (M_KIB_MAX + 1, T_MIN, P_MIN),
             (M_KIB_MIN, T_MIN - 1, P_MIN),
-            (M_KIB_MIN, T_MAX + 1, P_MIN),
             (M_KIB_MIN, T_MIN, P_MIN - 1),
+        ] {
+            assert_eq!(KdfParams::new(m, t, p).err(), Some(CryptoError::KdfParams));
+        }
+        for (m, t, p) in [
+            (M_KIB_MAX + 1, T_MIN, P_MIN),
+            (M_KIB_MIN, T_MAX + 1, P_MIN),
             (M_KIB_MIN, T_MIN, P_MAX + 1),
-            (u32::MAX, u32::MAX, u32::MAX),
         ] {
             assert_eq!(KdfParams::new(m, t, p).err(), Some(CryptoError::KdfParams));
         }

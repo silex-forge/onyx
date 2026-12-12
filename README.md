@@ -6,9 +6,9 @@ système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
 ses projets portent des noms de pierres et vivent sous
 [`silex-forge`](https://github.com/silex-forge).
 
-**État : 0.8.0 — corrections de la seconde relecture adverse, en cours :
-tout tirage passe par un générateur déterministe interne, et la phrase sur
-l'aléa ne promet plus ce qu'aucun test ne peut tenir (0.8.0). La première
+**État : 0.9.0 — corrections de la seconde relecture adverse, en cours :
+générateur déterministe interne (0.8.0), paramètres d'Argon2id bornés par
+construction (0.9.0). La première
 relecture a été corrigée de 0.4.0 à 0.7.1.** Onyx est sorti, avec son historique, du dépôt du
 coffre de mots de passe [Obsidienne](https://github.com/silex-forge/obsidienne),
 son premier client (0.1.0) ; 0.2.0 a ajouté les signatures et le hachage par
@@ -98,12 +98,12 @@ Ce qui compense, sans remplacer un audit :
   si toutes ses moitiés le sont (la moitié post-quantique a sa place,
   vide tant qu'aucune implantation Rust auditée n'existe).
 - **Les comparaisons de secrets sont à temps constant** (`digest::ct_eq`).
-- **Argon2id refuse les paramètres faibles** : 64 Mio et trois passes au
-  minimum ; une phrase vide est refusée.
-- **Argon2id refuse les paramètres ruineux lus d'un fichier** : des
-  paramètres lus passent par `KdfParams::from_untrusted` et une
-  `KdfPolicy` fixée par l'appelant (par défaut 256 Mio, 4 passes, 4 voies),
-  refusés avant tout calcul (depuis 0.5.0).
+- **Argon2id ne tourne que sur des paramètres bornés** : il n'existe qu'un
+  type de paramètres, `KdfParams`, et qu'un constructeur, qui refuse avant
+  tout calcul ce qui sort de 64 à 256 Mio, de 3 ou 4 passes, de 1 à 4 voies ;
+  `KdfParams::new(1 Gio, 64, 16)` rend une erreur, que les paramètres soient
+  choisis ou lus d'un en-tête (depuis 0.9.0 ; avant, le plafond était un
+  chemin facultatif). Une phrase vide est refusée. Coût mesuré plus bas.
 - **La mémoire de travail d'Argon2id est effacée** avant d'être rendue à
   l'allocateur ; un test à allocateur espion prouve que la clé ne s'en
   reconstruit plus (depuis 0.5.0).
@@ -150,7 +150,7 @@ Ce qui compense, sans remplacer un audit :
   séparation de domaine à la dérivation, pas le type, qui sépare les
   usages.
 
-## Ce qu'il y a dedans (0.8.0)
+## Ce qu'il y a dedans (0.9.0)
 
 Chaque famille est une fonctionnalité Cargo ; **aucune n'est active par
 défaut**.
@@ -169,6 +169,26 @@ La suite, client par client (chiffrement par étendue pour Ardoise, à nonce
 aléatoire rangé dans le pointeur, décidé ; hachage de mot de passe stockable
 pour les comptes, puis TLS et SSH), est dans la
 [feuille de route](docs/design/feuille-de-route.md).
+
+### Coût d'Argon2id, et valeurs proposées pour une connexion
+
+Mesuré sur la machine de développement (Intel Core Ultra 9 285H), en profil
+optimisé, sur un cœur (`argon2` calcule les voies l'une après l'autre : le
+nombre de voies ne change pas la durée). Plus petite de huit mesures ; la
+machine portait d'autres travaux, et les plus grandes vont jusqu'à deux fois
+et demie plus :
+
+| Paramètres | Durée | Emploi |
+|---|---|---|
+| 256 Mio, 4 passes, 4 voies | 2,13 s | **plafond** : le plus qu'un en-tête hostile fasse dépenser par essai |
+| 256 Mio, 3 passes, 4 voies | 1,52 s | `KdfParams::DEFAULT`, ouverture d'un coffre |
+| 128 Mio, 3 passes, 4 voies | 0,77 s | **proposé pour une connexion** (cible : moins d'une seconde) |
+| 64 Mio, 3 passes, 1 voie | 0,41 s | plancher ; proposé pour une connexion sur une machine deux fois plus lente |
+
+Ces durées sont celles d'une machine ; rien n'est figé dans Onyx au-delà des
+bornes : le client choisit, mesure sur sa cible
+(`cargo test --release --test argon_memoire -- --ignored --nocapture`) et
+range ses paramètres à côté du sel.
 
 ## Employer Onyx
 
