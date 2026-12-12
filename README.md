@@ -6,10 +6,11 @@ système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
 ses projets portent des noms de pierres et vivent sous
 [`silex-forge`](https://github.com/silex-forge).
 
-**État : 0.10.0 — corrections de la seconde relecture adverse, en cours :
+**État : 0.11.0 — corrections de la seconde relecture adverse, en cours :
 générateur déterministe interne (0.8.0), paramètres d'Argon2id bornés par
 construction (0.9.0), vérification stricte des signatures prouvée par un
-test et par le fuzzing (0.10.0). La première
+test et par le fuzzing (0.10.0), sel de HKDF encadré, ce qui **change tous
+les octets dérivés** (0.11.0). La première
 relecture a été corrigée de 0.4.0 à 0.7.1.** Onyx est sorti, avec son historique, du dépôt du
 coffre de mots de passe [Obsidienne](https://github.com/silex-forge/obsidienne),
 son premier client (0.1.0) ; 0.2.0 a ajouté les signatures et le hachage par
@@ -64,10 +65,16 @@ Ce qui compense, sans remplacer un audit :
   rend une erreur si elle refuse ; il n'y a aucun repli sur l'état du
   générateur.
 - **La séparation de domaine est obligatoire et sans ambiguïté** : toute
-  dérivation HKDF nomme un `Domain`, et chaque morceau (étiquette, contexte,
-  matière d'entrée) est précédé de sa longueur ; deux domaines, deux
-  contextes ou deux découpages différents ne donnent jamais la même entrée
-  HKDF, même quand un tiers choisit une partie du contexte (depuis 0.4.0).
+  dérivation HKDF nomme un `Domain`, et chaque morceau (étiquette, sel,
+  contexte, matière d'entrée) est précédé de sa longueur ; deux domaines,
+  deux sels, deux contextes ou deux découpages différents ne donnent jamais
+  la même entrée HKDF, même quand un tiers choisit une partie du contexte
+  (depuis 0.4.0) ou le sel (depuis 0.11.0 : HMAC confond `"sel"` et
+  `"sel\0"`, et un sel de plus de 128 octets avec son SHA-512 ; le sel est
+  donc répété, encadré, dans `info`). Une matière d'entrée sans aucun octet
+  est refusée : une clé qui ne dépend d'aucun secret n'en est pas une. Un
+  domaine vide ne se construit pas : `Domain::new` le refuse à la
+  compilation, `Domain::try_new` par une erreur ; aucun des deux ne panique.
 - **Aucune primitive nue n'est offerte** : ChaCha20-Poly1305 à nonce choisi,
   signature Ed25519 sans domaine et Argon2id sous les planchers n'existent
   que dans la construction de test d'Onyx, pour rejouer les vecteurs
@@ -155,7 +162,7 @@ Ce qui compense, sans remplacer un audit :
   séparation de domaine à la dérivation, pas le type, qui sépare les
   usages.
 
-## Ce qu'il y a dedans (0.10.0)
+## Ce qu'il y a dedans (0.11.0)
 
 Chaque famille est une fonctionnalité Cargo ; **aucune n'est active par
 défaut**.

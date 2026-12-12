@@ -7,6 +7,18 @@
 //! tiers qui choisit un morceau de contexte, ne peuvent pas obtenir la même
 //! entrée HKDF (encadrement injectif, conception N8).
 //!
+//! **Le sel aussi est encadré, depuis 0.11.0** (relecture N-1). HKDF donne
+//! le sel pour clé à HMAC, et HMAC confond des clés différentes : il complète
+//! de zéros une clé courte et remplace par son empreinte une clé plus longue
+//! qu'un bloc. `"sel"`, `"sel\0"` et `"sel"` suivi de huit zéros, un sel
+//! vide et seize octets nuls, un sel de 200 octets et son SHA-512 donnaient
+//! donc la même clé. Le sel reste la clé de l'extraction (RFC 5869), et il
+//! est **répété dans `info`**, précédé de sa longueur, juste après
+//! l'étiquette : deux sels différents donnent deux entrées différentes.
+//!
+//! **Une matière d'entrée vide est refusée** (relecture N-2) : sans aucun
+//! octet d'IKM, la sortie ne dépend d'aucun secret.
+//!
 //! `hkdf` laisse dans ses cadres de pile morts une copie du dernier bloc de
 //! sortie (ticket RustCrypto/KDFs#215) ; les copies de clé que font les
 //! primitives (états HMAC, tableaux temporaires) y restent aussi. Chaque
@@ -50,10 +62,11 @@ fn le64(len: usize) -> [u8; 8] {
 }
 
 /// HKDF-SHA-512 encadrée (conception N8) : IKM = `Σ LE64(|mᵢ|) ‖ mᵢ` ;
-/// `info` = `LE64(|étiquette|) ‖ étiquette ‖ Σ LE64(|cᵢ|) ‖ cᵢ`. Chaque
-/// morceau porte sa longueur : deux suites de morceaux différentes donnent
-/// deux entrées différentes (injectivité), quelle que soit la façon dont un
-/// tiers choisit ses octets.
+/// `info` = `LE64(|étiquette|) ‖ étiquette ‖ LE64(|sel|) ‖ sel ‖
+/// Σ LE64(|cᵢ|) ‖ cᵢ` ; sel d'extraction = `sel`. Chaque morceau porte sa
+/// longueur : deux appels différents donnent deux entrées différentes
+/// (injectivité), quelle que soit la façon dont un tiers choisit ses octets,
+/// sel compris.
 #[inline(never)]
 fn framed(
     label: &[u8],
@@ -64,6 +77,9 @@ fn framed(
 ) -> Result<(), CryptoError> {
     if ikm.len() > MAX_IKM_PARTS || context.len() > MAX_CONTEXT_PARTS {
         return Err(CryptoError::Length);
+    }
+    if ikm.iter().all(|part| part.is_empty()) {
+        return Err(CryptoError::EmptyKeyMaterial);
     }
     let mut ikm_lens = [[0u8; 8]; MAX_IKM_PARTS];
     let mut ikm_parts: [&[u8]; 2 * MAX_IKM_PARTS] = [&[]; 2 * MAX_IKM_PARTS];
@@ -78,9 +94,11 @@ fn framed(
             *p = part;
         }
     }
-    let mut info_lens = [[0u8; 8]; MAX_CONTEXT_PARTS + 1];
-    let mut info_parts: [&[u8]; 2 * (MAX_CONTEXT_PARTS + 1)] = [&[]; 2 * (MAX_CONTEXT_PARTS + 1)];
-    for ((part, len), slots) in core::iter::once(&label)
+    // Étiquette, sel, puis le contexte.
+    let mut info_lens = [[0u8; 8]; MAX_CONTEXT_PARTS + 2];
+    let mut info_parts: [&[u8]; 2 * (MAX_CONTEXT_PARTS + 2)] = [&[]; 2 * (MAX_CONTEXT_PARTS + 2)];
+    for ((part, len), slots) in [&label, &salt]
+        .into_iter()
         .chain(context.iter())
         .zip(info_lens.iter_mut())
         .zip(info_parts.chunks_exact_mut(2))
@@ -95,13 +113,15 @@ fn framed(
 }
 
 /// HKDF-SHA-512, sortie de 32 octets, sous `domain` : IKM et `info`
-/// encadrés morceau par morceau (voir le module). Deux appels qui diffèrent
-/// par le domaine, par un morceau de contexte ou d'IKM, ou par le découpage
-/// en morceaux, donnent deux entrées HKDF différentes.
+/// encadrés morceau par morceau, sel compris (voir le module). Deux appels
+/// qui diffèrent par le domaine, par le sel, par un morceau de contexte ou
+/// d'IKM, ou par le découpage en morceaux, donnent deux entrées HKDF
+/// différentes.
 ///
 /// # Errors
 /// [`CryptoError::Length`] si `ikm` a plus de [`MAX_IKM_PARTS`] morceaux ou
-/// `context` plus de [`MAX_CONTEXT_PARTS`].
+/// `context` plus de [`MAX_CONTEXT_PARTS`] ;
+/// [`CryptoError::EmptyKeyMaterial`] si `ikm` ne contient aucun octet.
 pub fn hkdf_sha512(
     domain: &Domain,
     salt: &[u8],

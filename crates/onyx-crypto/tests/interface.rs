@@ -89,9 +89,14 @@ fn empty_domain_refused_without_panic() {
     assert_eq!(Domain::try_new(b"a").unwrap().label(), b"a");
 }
 
+/// Relecture N-11 : `Domain::new` ne panique plus jamais à l'exécution ;
+/// la longueur de l'étiquette est dans son type, et une étiquette vide ne
+/// compile pas (`compile_fail` de sa documentation), dans une constante
+/// comme ailleurs.
 #[test]
-#[should_panic(expected = "domaine vide")]
-fn empty_domain_is_refused() {
-    let label: &'static [u8] = b"";
-    let _ = Domain::new(core::hint::black_box(label));
+fn literal_domain_outside_a_constant_never_panics() {
+    let d = Domain::new(core::hint::black_box(b"a"));
+    assert_eq!(d.label(), b"a");
+    let from_array: &'static [u8; 3] = b"abc";
+    assert_eq!(Domain::new(from_array), Domain::try_new(b"abc").unwrap());
 }

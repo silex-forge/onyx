@@ -82,7 +82,7 @@ fn hkdf_like_openssl() {
     // dans un statique (et non dans une fuite, que Miri refuserait).
     static LABELS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
     let cases = blocks(HKDF);
-    assert_eq!(cases.len(), 8);
+    assert_eq!(cases.len(), 12);
     let labels = LABELS.get_or_init(|| cases.iter().map(|b| hex(&b["domaine"])).collect());
     for (b, label) in cases.iter().zip(labels) {
         let ikm = parts(&b["ikm"]);

@@ -1,5 +1,69 @@
 # Journal des versions d'Onyx
 
+> **Rupture à connaître avant de mettre à jour** : depuis **0.11.0**, le sel
+> de HKDF est encadré et **toutes les clés dérivées par `hkdf_sha512`
+> changent** (comme en 0.4.0). Voir l'entrée 0.11.0.
+
+## 0.11.0 — 2026-12-12 · « Le sel encadré »
+
+> **RUPTURE DES OCTETS DÉRIVÉS.** Toute clé rendue par `hkdf_sha512` change :
+> à entrées égales, 0.11.0 ne rend pas les octets de 0.4.0 à 0.10.0. Ce qui a
+> été chiffré ou scellé sous une clé dérivée par une version antérieure ne
+> s'ouvre plus sans rejouer l'ancienne dérivation. Argon2id, l'AEAD, les
+> signatures et le hachage ne changent pas d'un octet.
+
+Seconde relecture adverse, constats **N-1**, **N-2**, **M-1** (incomplet) et
+**N-11**. Rupture d'octets (HKDF) et d'interface (`Domain::new`, une erreur
+de plus).
+
+- **N-1, le défaut** : le sel de HKDF n'était pas encadré. HKDF le remet à
+  HMAC comme clé ; HMAC complète une clé courte par des zéros et hache une
+  clé de plus de 128 octets. `hkdf_sha512` rendait donc la même clé pour
+  `"sel"`, `"sel\0"` et `"sel"` suivi de huit zéros, pour un sel vide et
+  seize octets nuls, pour un sel de 200 octets et son SHA-512. Or un sel se
+  lit d'un en-tête : un tiers le choisit.
+- **La correction** : le sel est répété, précédé de sa longueur, dans
+  `info` : `info = LE64(|étiquette|) ‖ étiquette ‖ LE64(|sel|) ‖ sel ‖
+  Σ LE64(|cᵢ|) ‖ cᵢ`. Il reste le sel d'extraction. L'invariant I4 vaut
+  désormais pour le sel (conception N10).
+- **N-2, le défaut** : `hkdf_sha512(d, sel, &[], &[])` et `&[b""]` rendaient
+  une clé qui ne dépend d'aucun secret, alors qu'une phrase vide est refusée
+  par Argon2id. **La correction** : une matière d'entrée sans aucun octet
+  rend `CryptoError::EmptyKeyMaterial` (variante nouvelle) ; un seul octet,
+  dans n'importe quel morceau, suffit.
+- **M-1 et N-11, le défaut** : `Domain::new(b"")` paniquait à l'exécution
+  hors d'une constante. **La correction** : `Domain::new` prend une
+  référence à un tableau (`&'static [u8; N]`, ce qu'est un littéral
+  `b"..."`) et refuse l'étiquette vide **à la compilation**, constante ou
+  non ; `Domain::try_new` prend une tranche et rend une erreur. Plus aucun
+  chemin ne panique.
+- **Vecteurs** : `tests/vecteurs/hkdf.txt` réengendré hors du dépôt
+  (encadrement récrit en Python, HKDF par OpenSSL), 12 cas au lieu de 8 :
+  sel suivi d'un octet nul, seize octets nuls, sel de 200 octets, son
+  SHA-512, matière d'entrée d'un octet ; le cas « IKM vide » disparaît,
+  puisqu'il est refusé.
+- **Preuves** : `regression_n1_two_salts_two_keys` (les cinq confusions de la
+  preuve du relecteur), `regression_n2_empty_key_material_refused`,
+  `literal_domain_outside_a_constant_never_panics`, un `compile_fail` sur
+  `Domain::new(b"")`, la cible de fuzzing `hkdf_parts` (sel dans `info`,
+  refus de la matière vide) ; trois mutants de plus dans
+  `scripts/mutants.py` (sel absent d'`info`, matière vide acceptée,
+  étiquette littérale vide admise), tous tués.
+
+### Ce que les clients doivent changer
+
+- **Obsidienne** : toutes les clés dérivées par `hkdf_sha512` changent ;
+  les vecteurs du format « v1 » du coffre qui passent par HKDF sont à
+  réengendrer, et un coffre écrit avec une version antérieure d'Onyx ne
+  s'ouvre plus (aucun n'est publié). `CryptoError::EmptyKeyMaterial` est à
+  traiter là où l'erreur est filtrée de façon exhaustive.
+- **Tous** : `Domain::new` ne prend plus une tranche (`&'static [u8]`) mais
+  un littéral ou une référence à un tableau ; une étiquette tenue dans une
+  constante de type `&[u8]` passe par `Domain::try_new`, ou la constante
+  devient `&[u8; N]`.
+- **Géode** : rien pour les signatures ; `Domain::new(b"...")` sur un
+  littéral se construit comme avant.
+
 ## 0.10.0 — 2026-12-12 · « La signature du détenteur »
 
 Seconde relecture adverse, constats **N-9** et **M-6** (incomplet), et les

@@ -68,7 +68,7 @@ client active dans le même arbre (Cargo unifie les fonctionnalités).
 | `aead::seal(key, nonce, aad, plain)` | consomme le nonce ; rend `chiffré ‖ étiquette` |
 | `aead::open(key, nonce, aad, sealed)` | vérifie l'étiquette avant de rendre le clair, en `SecretBytes` |
 | `Domain` | étiquette de séparation de domaine, non vide, `'static` |
-| `hkdf_sha512(domain, salt, ikm, context)` | 32 octets ; IKM = `Σ LE64(\|mᵢ\|) ‖ mᵢ`, `info` = `LE64(\|étiquette\|) ‖ étiquette ‖ Σ LE64(\|cᵢ\|) ‖ cᵢ` (N8) ; sept morceaux d'IKM et sept de contexte au plus |
+| `hkdf_sha512(domain, salt, ikm, context)` | 32 octets ; IKM = `Σ LE64(\|mᵢ\|) ‖ mᵢ`, `info` = `LE64(\|étiquette\|) ‖ étiquette ‖ LE64(\|sel\|) ‖ sel ‖ Σ LE64(\|cᵢ\|) ‖ cᵢ` (N8, N10) ; sept morceaux d'IKM et sept de contexte au plus ; une IKM sans aucun octet est refusée (`EmptyKeyMaterial`) |
 | `KdfParams` | paramètres d'Argon2id, seul type et seul constructeur (`new`), toujours dans les bornes : 64 à 256 Mio, 3 ou 4 passes, 1 à 4 voies, que les paramètres soient choisis ou lus (relectures I-5 et N-4) ; `DEFAULT` = 256 Mio, 3 passes, 4 voies |
 | `argon::argon2id(params, phrase, sel)` | 32 octets ; phrase vide refusée ; mémoire de travail allouée par Onyx et effacée avant d'être rendue |
 | `digest::sha256`, `digest::Sha256Stream` | empreinte d'un tenant, ou en flux (`update` puis `finalize`), indépendante du découpage |
@@ -89,8 +89,10 @@ construction de test** (`#[cfg(test)]`, module `src/vecteurs/`) : un client
 ne peut ni choisir un nonce, ni signer hors domaine, ni descendre sous les
 planchers d'Argon2id, ce que huit tests `compile_fail` de `lib.rs` prouvent.
 Toutes rendent une erreur plutôt qu'une sortie mise à zéro (M-2).
-`Domain::try_new` construit un domaine hors d'une constante sans paniquer
-(M-1) ; une étiquette est fixe, et ce qui varie va dans le contexte, encadré
+`Domain::new` prend un littéral dont la longueur est dans le type et refuse
+l'étiquette vide **à la compilation** ; `Domain::try_new` prend une tranche
+et rend une erreur ; aucun des deux ne panique à l'exécution (M-1, N-11).
+Une étiquette est fixe, et ce qui varie va dans le contexte, encadré
 (S-5).
 Elles disparaîtront quand de vrais usages, TLS en tête, les remplaceront.
 
@@ -101,7 +103,7 @@ Elles disparaîtront quand de vrais usages, TLS en tête, les remplaceront.
 | I1 | Un nonce aléatoire ne sert qu'une fois | `Nonce` sans `Clone` ni `Copy`, consommé par `seal` | test de documentation `compile_fail` (E0382) dans `aead` |
 | I2 | Un nonce ne naît que d'un tirage du générateur | seul constructeur : `Nonce::random(&mut Generator)` | interface ; aucun constructeur depuis des octets ; `compile_fail` de `seal_for_vectors` |
 | I3 | Toute dérivation a un domaine | `hkdf_sha512` exige un `Domain`, non vide | `empty_domain_is_refused` ; dans une constante, une étiquette vide ne compile pas |
-| I4 | Deux appels qui diffèrent par le domaine, un morceau de contexte ou d'IKM, ou le découpage, donnent deux entrées HKDF différentes | chaque morceau précédé de sa longueur (N8) | `regression_i2_*`, `hkdf_sha512_is_framed_hkdf`, `domain_and_context_are_framed_apart`, `croisement`, cible `hkdf_parts` (référence encadrée écrite autrement) |
+| I4 | Deux appels qui diffèrent par le domaine, le sel, un morceau de contexte ou d'IKM, ou le découpage, donnent deux entrées HKDF différentes | chaque morceau précédé de sa longueur (N8), sel répété dans `info` (N10) | `regression_i2_*`, `regression_n1_two_salts_two_keys`, `hkdf_sha512_is_framed_hkdf`, `domain_and_context_are_framed_apart`, `croisement`, cible `hkdf_parts` (référence encadrée écrite autrement) |
 | I5 | Sans entropie, pas de valeur | chaque tirage redemande une graine à la source et propage son refus ; aucun repli (5.6) | `no_source_no_generator`, `every_draw_asks_the_source_and_refuses_without_it`, `nonce_refused_without_entropy` |
 | I5 bis | Deux tirages d'un même processus ne sont jamais identiques, même si la source se répète ; aucune sortie n'est la réponse de la source | `rng::Generator` (N9) : état qui avance à chaque sortie, numéro unique par générateur | `tests/alea.rs` (`regression_na_*`, `two_generators_fed_the_same_answers_differ_within_a_process`), vecteur calculé par OpenSSL (`construction_like_openssl`), mutants `N-A` de `scripts/mutants.py` |
 | I6 | Une clé ne se copie pas et ne s'imprime pas | ni `Clone`, ni `Copy`, `Debug` réduit à la forme | `compile_fail` (E0599) dans `secret`, `debug_shows_only_the_shape` |
@@ -354,7 +356,7 @@ chaîne.
 |---|---|---|
 | `tests/vecteurs.rs` | ChaCha20-Poly1305, XChaCha20-Poly1305, HKDF-SHA-256, Argon2id, SHA-256 d'un tenant et en flux (dont le million de « a ») | publications : RFC 8439 §2.8.2, draft-irtf-cfrg-xchacha-03 §A.3.1, RFC 5869 annexe A, RFC 9106 §5.3, FIPS 180-4 (exemples du NIST) |
 | `tests/signature.rs` | Ed25519 : TEST 1 à 3 ; cas limites (huit points de petit ordre, clé à torsion, encodages `y + p`, point hors courbe, `S + ℓ`, chaque bit retourné) | RFC 8032 §7.1 ; cas limites construits dans le test à partir des constantes publiques de `curve25519-dalek` (`EIGHT_TORSION`) et de `p` et `ℓ`, d'après Chalkias, Garillot et Nikolaenko, *Taming the many EdDSAs* (2020) |
-| `tests/vecteurs/hkdf.txt` | 8 cas HKDF-SHA-512 encadrés (N8), L = 32 : plusieurs morceaux d'IKM et de contexte, sel vide, IKM vide, frontière déplacée, sept et sept | réengendré le 2026-12-11 pour 0.4.0, hors du dépôt, l'encadrement écrit en Python indépendamment du code Rust, HKDF par OpenSSL, au moyen de Python 3.14.10 et `cryptography` 50.0.2 (OpenSSL 4.1.0 du 23 octobre 2026) |
+| `tests/vecteurs/hkdf.txt` | 12 cas HKDF-SHA-512 encadrés (N8, N10), L = 32 : plusieurs morceaux d'IKM et de contexte, sel vide, sel suivi d'un octet nul, seize octets nuls, sel de 200 octets et son SHA-512, IKM d'un octet, frontière déplacée, sept et sept | réengendré le 2026-12-12 pour 0.11.0, hors du dépôt, l'encadrement écrit en Python indépendamment du code Rust, HKDF par OpenSSL, au moyen de Python 3.14.10 et `cryptography` 50.0.2 (OpenSSL 4.1.0 du 23 octobre 2026) |
 | `tests/vecteurs/argon2id.txt` | 4 cas Argon2id v0x13, L = 32, 64 et 256 Mio | engendré une fois hors du dépôt par la référence C d'Argon2 (paquet Arch `argon2` 20190702-7), recoupée par OpenSSL (mêmes versions que ci-dessus) |
 | `tests/vecteurs/wycheproof/ed25519_test.json` | 210 vecteurs Ed25519 de vérification (111 clés) | Wycheproof (C2SP), révision `c0cfeee0654850a5f407628a00381e6e685227cd` du 2026-11-29, `testvectors_v1/`, Apache-2.0, copié tel quel |
 | `tests/vecteurs/wycheproof/xchacha20_poly1305_test.json` | 315 vecteurs XChaCha20-Poly1305 | idem |
@@ -542,6 +544,24 @@ portable sur une cible sans SSE2, et un client ne peut plus rejouer un
 vecteur en imposant un nonce par la source (les vecteurs passent par
 `seal_for_vectors`, de test seulement). Un vecteur de la construction est
 calculé hors du dépôt par OpenSSL.
+
+### N10 — Sel de HKDF encadré, matière d'entrée vide refusée (0.11.0)
+
+Relecture 2, N-1 : HKDF remet le sel à HMAC comme clé, et HMAC complète une
+clé courte par des zéros et hache une clé de plus de 128 octets ; `"sel"`,
+`"sel\0"` et `"sel"` suivi de huit zéros donnaient donc la même clé, un sel
+vide et seize octets nuls aussi, un sel de 200 octets et son SHA-512 aussi.
+Depuis 0.11.0, `info` = `LE64(|étiquette|) ‖ étiquette ‖ LE64(|sel|) ‖ sel ‖
+Σ LE64(|cᵢ|) ‖ cᵢ` ; le sel reste aussi le sel d'extraction. *Raison* : un
+sel se lit d'un en-tête, donc un tiers le choisit ; l'encodage d'`info` est
+injectif, sel compris, et I4 vaut pour lui. *Coût* : **toutes les clés
+dérivées changent encore** (rupture des octets) ; le sel est haché deux
+fois. *Écarté* : hacher le sel avant l'extraction (une construction de plus
+à justifier, et HKDF n'est plus celle de la RFC 5869 sur ses entrées) ;
+l'écrire seulement (le défaut resterait à chaque client).
+Relecture 2, N-2 : une matière d'entrée sans aucun octet rendait une clé qui
+ne dépend d'aucun secret ; elle est refusée (`CryptoError::EmptyKeyMaterial`),
+comme une phrase vide l'est par Argon2id (M-3).
 
 ## Sources
 

@@ -15,19 +15,36 @@ use crate::CryptoError;
 pub struct Domain(&'static [u8]);
 
 impl Domain {
-    /// Domaine de cette étiquette, **pour une constante** : une étiquette
-    /// vide y est refusée à la compilation. Hors d'une constante, employer
-    /// [`Domain::try_new`], qui ne panique pas.
+    /// Domaine de cette étiquette littérale. Une étiquette vide est refusée
+    /// **à la compilation**, où que l'appel soit écrit : la longueur fait
+    /// partie du type, et il n'y a aucune panique à l'exécution (relectures
+    /// M-1 et N-11 ; jusqu'à 0.10.0, `new` paniquait hors d'une constante).
+    /// Pour une étiquette dont la longueur n'est pas dans le type (une
+    /// tranche), employer [`Domain::try_new`].
     ///
-    /// # Panics
-    /// Si `label` est vide (à la compilation dans une constante).
+    /// ```
+    /// use onyx_crypto::Domain;
+    /// const D: Domain = Domain::new(b"projet.usage.v1");
+    /// assert_eq!(Domain::new(b"projet.usage.v1"), D);
+    /// ```
+    ///
+    /// ```compile_fail
+    /// let vide = onyx_crypto::Domain::new(b"");
+    /// ```
+    ///
+    /// ```compile_fail
+    /// // Une tranche n'a pas sa longueur dans son type : `try_new`.
+    /// let tranche: &'static [u8] = b"";
+    /// let d = onyx_crypto::Domain::new(tranche);
+    /// ```
     #[must_use]
-    pub const fn new(label: &'static [u8]) -> Self {
-        assert!(!label.is_empty(), "domaine vide");
+    pub const fn new<const N: usize>(label: &'static [u8; N]) -> Self {
+        const { assert!(N != 0, "domaine vide") };
         Self(label)
     }
 
-    /// Domaine de cette étiquette, sans panique (relecture M-1).
+    /// Domaine de cette étiquette, pour une tranche : une erreur si elle est
+    /// vide, jamais de panique (relecture M-1).
     ///
     /// # Errors
     /// [`CryptoError::EmptyDomain`] si `label` est vide.

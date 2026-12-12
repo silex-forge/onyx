@@ -150,7 +150,7 @@ mod kdf_vectors {
             }
             out
         };
-        let mut info = vec![label];
+        let mut info = vec![label, salt];
         info.extend_from_slice(context);
         let mut out = [0u8; 32];
         hkdf::Hkdf::<sha2::Sha512>::new(Some(salt), &frame(ikm))
@@ -167,17 +167,75 @@ mod kdf_vectors {
             &'static [&'static [u8]],
             &'static [&'static [u8]],
         );
+        const ONE_BYTE: [&[u8]; 7] = [b"", b"", b"", b"\0", b"", b"", b""];
         let cases: [Case; 4] = [
             (b"d", &[b"k"], &[]),
             (b"onyx.test.v1", &[IKM, b"r"], &[b"x", b"", b"yz"]),
-            (b"l", &[], &[]),
-            (b"l", &EMPTY, &EMPTY),
+            (b"l", &[b"\0"], &[]),
+            (b"l", &ONE_BYTE, &EMPTY),
         ];
         for (label, ikm, context) in cases {
             let d = Domain::try_new(label).unwrap();
-            let k = hkdf_sha512(&d, SALT, ikm, context).unwrap();
-            assert_eq!(*k.expose(), reference(label, SALT, ikm, context));
+            for salt in [SALT, b"", b"\0", &[0x5a; 200]] {
+                let k = hkdf_sha512(&d, salt, ikm, context).unwrap();
+                assert_eq!(*k.expose(), reference(label, salt, ikm, context));
+            }
         }
+    }
+
+    /// Relecture N-1 (preuve `n1` retournée) : le sel est encadré. Avant
+    /// 0.11.0, chacune de ces familles de sels donnait **une seule** clé,
+    /// parce que HMAC complète de zéros une clé courte et remplace par son
+    /// empreinte une clé plus longue qu'un bloc.
+    #[test]
+    fn regression_n1_two_salts_two_keys() {
+        use sha2::Digest as _;
+        const D: Domain = Domain::new(b"onyx.preuve.sel.v1");
+        let long = [0x5au8; 200];
+        let digest = sha2::Sha512::digest(long);
+        let families: [&[&[u8]]; 3] = [
+            &[b"sel", b"sel\0", b"sel\0\0\0\0\0\0\0\0"],
+            &[b"", &[0; 16], &[0; 128]],
+            &[&long, digest.as_slice()],
+        ];
+        for salts in families {
+            let keys: Vec<[u8; 32]> = salts
+                .iter()
+                .map(|salt| *hkdf_sha512(&D, salt, &[IKM], &[]).unwrap().expose())
+                .collect();
+            for (i, a) in keys.iter().enumerate() {
+                for b in keys.iter().skip(i + 1) {
+                    assert_ne!(a, b, "deux sels de {salts:x?} donnent la même clé");
+                }
+            }
+        }
+        // Le sel ne se confond pas non plus avec un morceau de contexte.
+        let a = hkdf_sha512(&D, b"sel", &[IKM], &[b"x"]).unwrap();
+        let b = hkdf_sha512(&D, b"", &[IKM], &[b"sel", b"x"]).unwrap();
+        assert_ne!(a.expose(), b.expose());
+    }
+
+    /// Relecture N-2 (preuve `n2` retournée) : une matière d'entrée sans
+    /// aucun octet est refusée ; avant 0.11.0 elle rendait une clé qui ne
+    /// dépendait d'aucun secret.
+    #[test]
+    fn regression_n2_empty_key_material_refused() {
+        const D: Domain = Domain::new(b"onyx.preuve.ikm.v1");
+        const EMPTY: [&[u8]; 7] = [b""; 7];
+        let cases: [&[&[u8]]; 3] = [&[], &[b""], &EMPTY];
+        for ikm in cases {
+            assert_eq!(
+                hkdf_sha512(&D, SALT, ikm, &[]).err(),
+                Some(CryptoError::EmptyKeyMaterial)
+            );
+        }
+        // Un seul octet, où qu'il soit, suffit ; trop de morceaux reste
+        // une erreur de longueur.
+        assert!(hkdf_sha512(&D, SALT, &[b"", b"\0"], &[]).is_ok());
+        assert_eq!(
+            hkdf_sha512(&D, SALT, &[&[][..]; 8], &[]).err(),
+            Some(CryptoError::Length)
+        );
     }
 
     /// Relecture I-2, preuves p2a à p2d retournées : plus aucune collision.

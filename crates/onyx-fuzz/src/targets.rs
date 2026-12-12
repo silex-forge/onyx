@@ -183,7 +183,8 @@ fn split(rng: &mut Rng, bytes: &[u8]) -> Vec<Vec<u8>> {
     parts
 }
 
-/// La dérivation à morceaux égale la crate nue sur les concaténations.
+/// La dérivation à morceaux égale la crate nue sur les entrées encadrées,
+/// sel répété dans `info` compris ; une IKM sans octet est refusée.
 fn hkdf_parts(rng: &mut Rng) -> Result<Verdict, String> {
     let label = rng.pick(LABELS, b"onyx.fuzz.v1");
     let salt_len = rng.index(160);
@@ -200,7 +201,7 @@ fn hkdf_parts(rng: &mut Rng) -> Result<Verdict, String> {
         .collect();
     let ikm_refs: Vec<&[u8]> = ikm_parts.iter().map(Vec::as_slice).collect();
     let ctx_refs: Vec<&[u8]> = context.iter().map(Vec::as_slice).collect();
-    let ours = hkdf_sha512(&Domain::new(label), &salt, &ikm_refs, &ctx_refs);
+    let ours = hkdf_sha512(&domain(label)?, &salt, &ikm_refs, &ctx_refs);
     if count > MAX_CONTEXT_PARTS || ikm_refs.len() > MAX_IKM_PARTS {
         return match ours {
             Err(CryptoError::Length) => Ok(Verdict::Refused("Length".into())),
@@ -209,6 +210,12 @@ fn hkdf_parts(rng: &mut Rng) -> Result<Verdict, String> {
                 ikm_refs.len(),
                 other.err()
             )),
+        };
+    }
+    if ikm.is_empty() {
+        return match ours {
+            Err(CryptoError::EmptyKeyMaterial) => Ok(Verdict::Refused("EmptyKeyMaterial".into())),
+            other => Err(format!("IKM vide : {:?}", other.err())),
         };
     }
     // Référence écrite autrement : chaque morceau précédé de sa longueur.
@@ -221,7 +228,11 @@ fn hkdf_parts(rng: &mut Rng) -> Result<Verdict, String> {
         out
     };
     let framed_ikm = frame(&mut ikm_refs.iter().copied());
-    let info = frame(&mut core::iter::once(label).chain(ctx_refs.iter().copied()));
+    let info = frame(
+        &mut [label, salt.as_slice()]
+            .into_iter()
+            .chain(ctx_refs.iter().copied()),
+    );
     let mut expected = [0u8; 32];
     Hkdf::<Sha512>::new(Some(&salt), &framed_ikm)
         .expand(&info, &mut expected)

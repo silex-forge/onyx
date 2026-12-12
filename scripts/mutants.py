@@ -128,6 +128,16 @@ MUTANTS = [
     m("M-3 phrase vide acceptée", "argon.rs",
       "    if passphrase.is_empty() {\n        return Err(CryptoError::EmptyPassphrase);\n    }\n", "", T_PARAMS),
 
+    # --- HKDF : sel encadré, IKM vide, domaine (relectures N-1, N-2, N-11)
+    m("N-1 sel absent de info", "kdf.rs",
+      "    for ((part, len), slots) in [&label, &salt]", "    for ((part, len), slots) in [&label]",
+      T_KDF),
+    m("N-2 matière d'entrée vide acceptée", "kdf.rs",
+      "    if ikm.iter().all(|part| part.is_empty()) {\n        return Err(CryptoError::EmptyKeyMaterial);\n    }\n",
+      "", T_KDF),
+    m("N-11 étiquette littérale vide admise", "domain.rs",
+      '        const { assert!(N != 0, "domaine vide") };\n', "", T_DOC),
+
     # --- signatures strictes (relectures N-9, M-6 et soupçons) : chaque
     # relâchement est jugé par les tests, puis par chaque cible de fuzzing seule.
     m("ED-1 clé de petit ordre ou à torsion admise (tests)", "sign.rs",

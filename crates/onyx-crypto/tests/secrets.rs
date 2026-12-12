@@ -44,6 +44,7 @@ fn errors_are_described_in_french() {
         (CryptoError::Random, "aléa indisponible"),
         (CryptoError::EmptyDomain, "domaine vide"),
         (CryptoError::EmptyPassphrase, "phrase de passe vide"),
+        (CryptoError::EmptyKeyMaterial, "matière d'entrée vide"),
     ] {
         assert_eq!(e.to_string(), text);
     }

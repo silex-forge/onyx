@@ -29,6 +29,8 @@ pub enum CryptoError {
     EmptyDomain,
     /// Phrase de passe vide.
     EmptyPassphrase,
+    /// Matière d'entrée de HKDF sans aucun octet.
+    EmptyKeyMaterial,
 }
 
 impl fmt::Display for CryptoError {
@@ -43,6 +45,7 @@ impl fmt::Display for CryptoError {
             Self::Signature => "signature refusée",
             Self::EmptyDomain => "domaine vide",
             Self::EmptyPassphrase => "phrase de passe vide",
+            Self::EmptyKeyMaterial => "matière d'entrée vide",
         })
     }
 }
