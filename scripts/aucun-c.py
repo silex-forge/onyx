@@ -44,6 +44,10 @@ ALLOWED_BUILD = {
     "num-traits 0.2.19",
     "proc-macro2 1.0.107",
     "quote 1.0.47",
+    # Relu en 0.16.0 (`onyx-rustls`) : sans la fonctionnalité `read_buf`,
+    # que rien n'active ici, `main` est vide ; avec elle, il n'écrirait
+    # qu'un `cfg` sous un compilateur nightly.
+    "rustls 0.23.49",
 }
 FORBIDDEN_NAME = re.compile(r"-sys$|^(cc|cmake|bindgen|pkg-config|libc|vcpkg|openssl|autocfg-c)$")
 FORBIDDEN_SUFFIX = {".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".s", ".S", ".asm",

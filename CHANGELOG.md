@@ -4,6 +4,59 @@
 > de HKDF est encadré et **toutes les clés dérivées par `hkdf_sha512`
 > changent** (comme en 0.4.0). Voir l'entrée 0.11.0.
 
+## 0.16.0 — 2026-12-19 · « onyx-rustls : TLS 1.3 par rustls, sur Onyx seulement »
+
+- **Nouvelle crate `onyx-rustls`** (`no_std` + `alloc`, `forbid(unsafe_code)`) :
+  le fournisseur cryptographique de `rustls` =0.23.49, sans fonctionnalité
+  par défaut (ni `std`, ni TLS 1.2, ni `aws-lc-rs`, ni `ring`). Il n'expose
+  que les primitives de la fonctionnalité `tls` d'Onyx :
+  - suites `TLS_AES_128_GCM_SHA256`, `TLS_AES_256_GCM_SHA384`,
+    `TLS_CHACHA20_POLY1305_SHA256` : empreinte et transcription par
+    `tls::hash`, HKDF directement sur `Prk` (extraction, expansion, HMAC de
+    `Finished`), enregistrements par `RecordSealer::nonce_for` et
+    `RecordOpener::open` : un numéro hors de l'ordre fait échouer
+    l'enregistrement, jamais réemployer un nonce ; une clé refusée donne un
+    chiffreur qui échoue toujours (échec fermé) ; les secrets de trafic ne
+    sortent pas (`extract_keys` refuse) ;
+  - groupe X25519 par `X25519Secret` (secret nul refusé :
+    `InvalidKeyShare`) ;
+  - vérification des signatures (`SUPPORTED_SIG_ALGS`) : ECDSA P-256 et
+    P-384, Ed25519, RSA PKCS#1 v1.5 et RSA-PSS de 2 048 à 8 192 bits, par
+    `tls::verify`, pour `rustls-webpki` et le `CertificateVerify` ;
+  - aléa : un `Generator` d'Onyx neuf par tirage, ensemencé depuis la
+    `SharedEntropy` de l'appelant ;
+  - `KeyProvider` qui refuse toute clé privée (Onyx ne signe ni ECDSA ni
+    RSA).
+- **Preuve sur l'hôte** (`tests/poignee.rs`) : client et serveur `rustls`
+  sur ce fournisseur, en TCP sur 127.0.0.1, une poignée de main TLS 1.3 et
+  un écho par suite, deux fois (serveur ECDSA P-256 sous une autorité
+  Ed25519, serveur Ed25519 sous une autorité ECDSA P-256) ; autorité
+  inconnue refusée (`UnknownIssuer`), `CertificateVerify` signé d'une autre
+  clé refusé (`BadSignature`). Les certificats d'essai sont écrits en DER
+  par l'essai lui-même pendant qu'il tourne, clés tirées de `/dev/urandom` :
+  rien sur disque, rien de commité (`rcgen` écarté : sa dépendance `time`
+  porte des blocs `extern`).
+- **Par les traits de `rustls`** (`tests/fournisseur.rs`) : calendrier de
+  clés de RFC 8448 § 3 (secret dérivé, transcription, secret de trafic du
+  client, clé, `iv`, clé de `Finished`), refus d'une clé pseudo-aléatoire
+  de mauvaise longueur et d'une expansion trop longue, enregistrements dans
+  l'ordre seulement (rejeu, saut, falsification, trop court), échec fermé
+  d'une clé refusée, X25519, aléa long et distinct de la source, source qui
+  refuse, schémas RSA non confondus (vecteurs Wycheproof).
+- **Porte** : `onyx-rustls` construit pour `x86_64-unknown-none` et
+  `x86_64-unknown-uefi` (dev et release) avec les seuls moteurs portables
+  de `tls`, essais en release ; 8 mutants du fournisseur (7 tués, 1
+  équivalent dit tel : le contrôle de longueur d'un enregistrement trop
+  court, que la conversion de l'étiquette refait) ; « aucun C » sur 76
+  crates, `rustls` 0.23.49 ajouté à la liste blanche des scripts de
+  construction après relecture (`main` vide sans `read_buf`). Miri reste
+  sur `onyx-crypto` : `onyx-rustls` n'a pas d'`unsafe` et ses essais
+  ouvrent des sockets.
+- **Dépendances** : `rustls` =0.23.49, `rustls-pki-types` =1.16.0
+  (et par `rustls` : `rustls-webpki` 0.103.17, `untrusted` 0.9.0,
+  `once_cell` 1.21.4) ; état d'audit dans `docs/dependencies.md`.
+- README, conception (N13), dépendances, feuille de route et NOTICE à jour.
+
 ## 0.15.0 — 2026-12-19 · « Les primitives de TLS 1.3, nonce compté et non tiré »
 
 Ce qu'une pile TLS 1.3 appelle — et rien du protocole — entre dans Onyx,

@@ -52,6 +52,30 @@ RUSTSEC-2024-0344 (canal temporel de `curve25519-dalek`, corrigé en 4.1.3).
 Sources de l'état d'audit : [conception,
 §9](design/conception.md#9-audit).
 
+### `onyx-rustls` (0.16.0)
+
+| Crate | Version | Licence | Rôle | `unsafe` | Audit publié |
+|---|---|---|---|---|---|
+| `rustls` | =0.23.49 (directe), sans fonctionnalité par défaut | Apache-2.0 OR ISC OR MIT | protocole TLS 1.3 : machine à états, transcription, calendrier de clés, couche d'enregistrement ; aucune primitive (aucun fournisseur activé) | interdit (`forbid(unsafe_code)`) | Cure53, 2020 (`audit/TLS-01-report.pdf` du dépôt), série ancienne seulement |
+| `rustls-pki-types` | =1.16.0 (directe), `alloc` | MIT OR Apache-2.0 | types partagés (certificats, identifiants d'algorithmes, `SignatureVerificationAlgorithm`) | deux blocs (chaîne déjà validée, conversion d'adresse) | aucun |
+| `rustls-webpki` | 0.103.17 (par `rustls`) | ISC | validation des chemins de certificats, appelant la vérification d'Onyx | aucun bloc | aucun |
+| `untrusted` | 0.9.0 (par `rustls-webpki`) | ISC | lecture sûre d'entrées non fiables (DER) | aucun bloc | aucun |
+| `once_cell` | 1.21.4 (par `rustls`), `alloc` et `race` | MIT OR Apache-2.0 | cellules d'initialisation unique, atomiques | oui (`race`) | aucun |
+
+`subtle` et `zeroize`, que `rustls` tire aussi, sont déjà dans l'arbre
+d'Onyx. Le script de construction de `rustls` (`main` vide sans la
+fonctionnalité `read_buf`, que rien n'active) est relu et sur la liste
+blanche du contrôle « aucun C ». Les essais de `onyx-rustls` n'ajoutent
+aucune crate : ils signent côté serveur par `p256` et `ed25519-dalek`, déjà
+dans l'arbre, et écrivent leurs certificats en DER eux-mêmes.
+
+`Cargo.lock` nomme aussi `ring`, `cc`, `getrandom` et les crates
+`windows-*` : dépendances **optionnelles** de `rustls-webpki` et de
+`rustls`, que Cargo inscrit au verrou sans les activer. Aucune n'est
+construite (`cargo tree`, que lit le contrôle « aucun C », ne les montre
+pas) ; activer le fournisseur `ring` de `rustls` ferait échouer ce
+contrôle.
+
 ## Transitives
 
 Toutes du projet RustCrypto, sous MIT OR Apache-2.0 : `aead` 0.6.1,

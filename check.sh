@@ -178,6 +178,17 @@ if [[ "$MODE" != "--miri-only" ]]; then
         RUSTFLAGS="" cargo build "${nostd[@]}" --features hash,kdf,password
     done
 
+    # Le fournisseur de `rustls` : `no_std` + `alloc` sur les deux cibles
+    # sans `std`, avec les seuls moteurs portables de `tls`, en dev et en
+    # release ; puis les poignées de main TLS 1.3 de l'hôte en release.
+    step "onyx-rustls : no_std (none, uefi), poignées de main TLS 1.3 en release"
+    for bare in x86_64-unknown-none x86_64-unknown-uefi; do
+        for profile in "" --release; do
+            RUSTFLAGS="$soft_tls" cargo build --locked --quiet -p onyx-rustls $profile \
+                --target "$bare" --target-dir target/garde
+        done
+    done
+    cargo test --locked --release --quiet -p onyx-rustls
 
     # Aucun code C (décision du 2026-12-11) : toute crate de l'arbre, locale
     # ou non, dépendances de développement et de construction comprises, pour

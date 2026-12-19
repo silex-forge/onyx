@@ -8,7 +8,9 @@ aucun code tiers : les primitives cryptographiques (crates RustCrypto
 chacha20poly1305, hkdf, sha2, argon2, zeroize, sha1, hmac, pbkdf2, aes,
 aes-kw, aes-gcm, p256, p384, ecdsa, rsa, et subtle de
 dalek-cryptography, sous MIT OR Apache-2.0 ou BSD-3-Clause selon la crate)
-sont téléchargées par Cargo et listées, avec version, licence et état
+sont téléchargées par Cargo et listées, comme, pour onyx-rustls, rustls,
+rustls-webpki, rustls-pki-types, untrusted et once_cell (Apache-2.0, ISC
+ou MIT selon la crate), avec version, licence et état
 d'audit, dans docs/dependencies.md. Le générateur SplitMix64 du banc de
 fuzzing suit la publication de Steele, Lea et Flood (OOPSLA 2014). Les
 normes citées (RFC 8439, RFC 5869, RFC 9106, RFC 8032, RFC 8452,

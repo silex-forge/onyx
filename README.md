@@ -6,8 +6,13 @@ système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
 ses projets portent des noms de pierres et vivent sous
 [`silex-forge`](https://github.com/silex-forge).
 
-**État : 0.15.0 — les primitives de TLS 1.3 entrent dans Onyx, sous la
-fonctionnalité `tls` : X25519, AES-128-GCM, AES-256-GCM et
+**État : 0.16.0 — `onyx-rustls`, nouvelle crate du dépôt, branche `rustls`
+0.23 (TLS 1.3 seulement) sur les seules primitives d'Onyx : trois suites,
+X25519, vérification des signatures des certificats (chemins par
+`rustls-webpki`), aléa du générateur d'Onyx, aucune clé privée ; une
+poignée de main réelle par suite, client et serveur `rustls` en TCP
+local, le prouve sur l'hôte. 0.15.0 y a mis les primitives de TLS 1.3,
+sous la fonctionnalité `tls` : X25519, AES-128-GCM, AES-256-GCM et
 ChaCha20-Poly1305 à nonce dérivé du numéro d'enregistrement, SHA-256,
 SHA-384, HMAC et HKDF, et la seule vérification des signatures des
 certificats (ECDSA P-256 et P-384, Ed25519, RSA PKCS#1 v1.5 et RSA-PSS de
@@ -47,6 +52,16 @@ vérification. `p256`, `p384` et `ecdsa` disent dans leur README n'avoir
 jamais été audités. `argon2`, `hkdf`, `sha2`, `subtle`, `zeroize`,
 `ed25519-dalek` 3.0.0, et depuis 0.14.0 `sha1`, `hmac`, `pbkdf2`, `aes` et
 `aes-kw`, n'ont, à notre connaissance, aucun audit publié. Onyx lui-même n'a jamais été audité.
+
+`onyx-rustls` (0.16.0) tire en plus cinq crates : `rustls` 0.23.49 (le
+protocole, sans fournisseur ni `std`), `rustls-webpki` 0.103.17 (chemins
+de certificats), `rustls-pki-types` 1.16.0, `untrusted` 0.9.0 et
+`once_cell` 1.21.4. `rustls` porte dans son dépôt un seul rapport d'audit,
+`audit/TLS-01-report.pdf` (Cure53, 2020), sur une série ancienne ; les
+quatre autres n'ont, à notre connaissance, aucun audit publié. `rustls`
+interdit `unsafe` ; `rustls-webpki` et `untrusted` n'en contiennent
+aucun ; `rustls-pki-types` en a deux blocs, `once_cell` ceux de ses
+cellules atomiques (`race`). Aucune ne contient de C.
 
 Ce qui compense, sans remplacer un audit :
 
@@ -225,12 +240,18 @@ Ce qui compense, sans remplacer un audit :
   chaîne, pas une propriété du langage. Les tableaux que le client passe
   par valeur (`Key32::from_bytes`) et ses propres variables sont à lui
   (conception, §5.5).
+- **L'interopérabilité de `onyx-rustls`** : ses poignées de main sont
+  jouées entre deux `rustls` sur ce même fournisseur, faute d'une autre
+  pile TLS sans C pour l'autre bout ; les vecteurs de RFC 8448 rejoués par
+  les traits de `rustls` et par `onyx-crypto` lèvent l'erreur symétrique,
+  pas un essai contre un serveur du monde. Le protocole lui-même est celui
+  de `rustls`, non audité à cette version.
 - **Le type d'une clé ne dit pas son usage** : une même `Key32` sert de clé
   d'AEAD, de graine Ed25519 ou de sortie de dérivation ; c'est la
   séparation de domaine à la dérivation, pas le type, qui sépare les
   usages.
 
-## Ce qu'il y a dedans (0.15.0)
+## Ce qu'il y a dedans (0.16.0)
 
 Chaque famille est une fonctionnalité Cargo ; **aucune n'est active par
 défaut**.
@@ -247,9 +268,19 @@ défaut**.
 | `tls` (active `random` et `sign`) | `tls` | primitives de TLS 1.3 : X25519 (`kx`) ; enregistrements AES-128-GCM, AES-256-GCM et ChaCha20-Poly1305 à nonce dérivé du numéro (`record`) ; SHA-256, SHA-384, transcription, HMAC, HKDF (`hash`) ; vérification seulement d'ECDSA P-256 et P-384, Ed25519, RSA PKCS#1 v1.5 et RSA-PSS (`verify`) | `curve25519-dalek`, `aes-gcm` =0.11.1, `chacha20poly1305`, `sha2`, `hmac`, `hkdf`, `p256` =0.14.0, `p384` =0.14.0, `ecdsa` =0.17.1, `rsa` =0.10.0 |
 | (socle) | `secret` | `Key32`, `Key16`, `SecretBytes`, `Domain`, `scrub_stack`, `CryptoError` | `zeroize` =1.9.2 |
 
+À côté, la crate **`onyx-rustls`** (`no_std` + `alloc`, sans `unsafe`) est
+le fournisseur cryptographique (`CryptoProvider`) de `rustls` =0.23.49 :
+`TLS_AES_128_GCM_SHA256`, `TLS_AES_256_GCM_SHA384` et
+`TLS_CHACHA20_POLY1305_SHA256` (enregistrements par `tls::record`, qui
+refuse tout numéro hors de l'ordre au lieu de réemployer un nonce), le
+groupe X25519, les onze algorithmes de vérification de `tls::verify`
+pour `rustls-webpki` et le `CertificateVerify`, l'aléa d'un générateur
+d'Onyx neuf par tirage, et un `KeyProvider` qui refuse toute clé privée.
+Ni TLS 1.2, ni autre groupe, ni export des secrets de trafic.
+
 La suite, client par client (chiffrement par étendue pour Ardoise, à nonce
 aléatoire rangé dans le pointeur, décidé ; hachage de mot de passe stockable
-pour les comptes, le fournisseur `rustls`, puis SSH), est dans la
+pour les comptes, puis SSH), est dans la
 [feuille de route](docs/design/feuille-de-route.md).
 
 ### Coût d'Argon2id, et valeurs proposées pour une connexion
@@ -312,6 +343,22 @@ rustflags = [
 ]
 ```
 
+Un client TLS prend `onyx-rustls` à la même révision ; il fournit son
+entropie (`SharedEntropy`, sur Silex le service `entropy`) et sa
+configuration `rustls`, sans `std` (`ClientConfig::builder_with_details`,
+avec sa propre horloge) :
+
+```rust,ignore
+static ENTROPIE: ServiceEntropie = ServiceEntropie; // impl onyx_rustls::SharedEntropy
+let provider = Arc::new(onyx_rustls::provider(&ENTROPIE));
+let config = ClientConfig::builder_with_details(provider, Arc::new(Horloge))
+    .with_protocol_versions(&[&rustls::version::TLS13])?
+    .with_root_certificates(racines)
+    .with_no_client_auth();
+```
+
+Il pose sur la cible nue les options de `tls` ci-dessus.
+
 Sans elles, `onyx-crypto` refuse de se construire sur cette cible et affiche
 la marche à suivre, au lieu de laisser rustc planter. `hash`, `kdf` et
 `password` n'en demandent aucune ; `random` exige le moteur portable de
@@ -333,6 +380,7 @@ suivante.
 ./check.sh             # tout : documents, fmt, clippy, tests, mutants,
                        # doc, quatorze combinaisons de fonctionnalités
                        # (tests, no_std) et les 256 sous clippy, garde,
+                       # onyx-rustls sans std et ses poignées de main,
                        # aucun C, essai de la porte et ses mutants,
                        # fuzzing court, Miri
 ./check.sh --no-miri   # sans Miri

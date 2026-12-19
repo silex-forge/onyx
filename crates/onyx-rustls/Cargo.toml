@@ -1,0 +1,30 @@
+[package]
+name = "onyx-rustls"
+description = "Onyx : fournisseur cryptographique de rustls (TLS 1.3 seulement) qui n'expose que les primitives d'Onyx ; certificats par rustls-webpki"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+onyx-crypto = { path = "../onyx-crypto", features = ["tls"] }
+# `rustls` sans ses fonctions par défaut : ni `std`, ni TLS 1.2, ni
+# fournisseur (`aws-lc-rs`, `ring`) ; les certificats passent par
+# `rustls-webpki`, épinglé ici comme `rustls-pki-types`.
+rustls.workspace = true
+rustls-pki-types.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+# Essai sur l'hôte : `rustls` avec `std` (flux TCP) ; certificats d'essai
+# écrits en DER par l'essai lui-même pendant qu'il tourne, et signés par
+# des crates déjà dans l'arbre d'Onyx (côté serveur seulement : Onyx ne
+# signe ni ECDSA ni sous un domaine absent).
+rustls = { workspace = true, features = ["std"] }
+ed25519-dalek = { workspace = true }
+p256 = { workspace = true }
+
+[lints]
+workspace = true

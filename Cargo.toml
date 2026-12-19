@@ -8,10 +8,11 @@ resolver = "3"
 members = [
     "crates/onyx-crypto",
     "crates/onyx-fuzz",
+    "crates/onyx-rustls",
 ]
 
 [workspace.package]
-version = "0.15.0"
+version = "0.16.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/silex-forge/onyx"
@@ -50,6 +51,10 @@ p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa"] }
 p384 = { version = "=0.14.0", default-features = false, features = ["ecdsa"] }
 rsa = { version = "=0.10.0", default-features = false, features = ["encoding", "pkcs1v15"] }
 subtle = { version = "=2.6.1", default-features = false }
+# `onyx-rustls` : TLS 1.3 par `rustls`, sans fournisseur ni `std` ; les
+# certificats par `rustls-webpki` (voir docs/dependencies.md).
+rustls = { version = "=0.23.49", default-features = false }
+rustls-pki-types = { version = "=1.16.0", default-features = false, features = ["alloc"] }
 zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 
 # `unsafe_code` est refusé partout ; la bibliothèque le verrouille en plus

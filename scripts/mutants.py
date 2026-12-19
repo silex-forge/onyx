@@ -50,6 +50,7 @@ T_KDF = ("--test", "vecteurs", "--test", "croisement")
 T_SIGN = ("--test", "signature")
 T_LEGACY = ("--test", "ancien")
 T_TLS = ("--lib", "--test", "tls")
+T_RUSTLS = ("--test", "fournisseur", "--test", "poignee")
 # Une cible de fuzzing seule, dans le banc `onyx-fuzz` (nom de test en filtre).
 T_FUZZ_VERIFY = ("--lib", "ed25519_verify_alone")
 T_FUZZ_KEY = ("--lib", "ed25519_key_alone")
@@ -58,6 +59,12 @@ T_FUZZ_KEY = ("--lib", "ed25519_key_alone")
 # Le même travail qu'avec `scrubbed(|| …)`, sans cadre à part ni balayage :
 # remplace l'ouverture `scrubbed(|| ` d'un appel, la fermeture reste valide.
 UNSCRUBBED = "Some(()).map_or_else(|| unreachable!(), |()| "
+
+
+def r(name, file, old, new, tests=T_RUSTLS):
+    """Un mutant du fournisseur `onyx-rustls`, jugé par ses essais."""
+    return {"name": name, "file": "crates/onyx-rustls/src/" + file, "old": old, "new": new,
+            "tests": ("-p", "onyx-rustls") + tests, "profiles": (DEV,)}
 
 
 def m(name, file, old, new, tests, profiles=(DEV,), package="onyx-crypto"):
@@ -276,6 +283,33 @@ MUTANTS = [
     m("tls : clé X25519 posée offerte aux clients", "tls/kx.rs",
       "    #[cfg(test)]\n    pub(crate) fn from_bytes_for_vectors(",
       "    pub fn from_bytes_for_vectors(", T_DOC),
+    # --- le fournisseur de `rustls` (0.16.0).
+    r("rustls : numéro de rustls ignoré au chiffrement", "aead.rs",
+      "sealer.nonce_for(seq)", "sealer.next_nonce()"),
+    r("rustls : clé refusée remplacée par un chiffrement vide", "aead.rs",
+      "let sealer = self.0.as_mut().ok_or(Error::EncryptError)?;",
+      "let Some(sealer) = self.0.as_mut() else {\n"
+      "            return Ok(OutboundOpaqueMessage::new(ContentType::ApplicationData, "
+      "ProtocolVersion::TLSv1_2, PrefixedPayload::with_capacity(0)));\n        };"),
+    r("rustls : enregistrement trop court accepté", "aead.rs",
+      ".checked_sub(TAG_LEN)\n            .ok_or(Error::DecryptError)?;",
+      ".saturating_sub(TAG_LEN);"),
+    r("rustls : expansion depuis une clé refusée", "hkdf.rs",
+      "Prk::from_okm(self.0, okm.as_ref()).ok()",
+      "Prk::from_okm(self.0, okm.as_ref()).ok().or_else(|| "
+      "Some(Prk::extract_from_zero_ikm(self.0, okm.as_ref())))"),
+    r("rustls : secret X25519 nul accepté", "kx.rs",
+      ".map_err(|_| Error::from(PeerMisbehaved::InvalidKeyShare))?;",
+      ".unwrap_or_else(|_| onyx_crypto::Key32::from_bytes([0u8; 32]));"),
+    r("rustls : signature vérifiée sous un autre schéma", "verify.rs",
+      "static RSA_PSS_SHA256: Algorithm = Algorithm {\n    scheme: Scheme::RsaPssSha256,",
+      "static RSA_PSS_SHA256: Algorithm = Algorithm {\n    scheme: Scheme::RsaPkcs1Sha256,"),
+    r("rustls : courbe de la clé ECDSA ignorée", "verify.rs",
+      "static ECDSA_P256_SHA256: Algorithm = Algorithm {\n    scheme: Scheme::EcdsaP256Sha256,",
+      "static ECDSA_P256_SHA256: Algorithm = Algorithm {\n    scheme: Scheme::EcdsaP384Sha256,"),
+    r("rustls : aléa du générateur remplacé par la source", "rand.rs",
+      "generator.fill(chunk).map_err(|_| GetRandomFailed)?;",
+      "self.0.fill(chunk).map_err(|_| GetRandomFailed)?;"),
 ]
 
 # Mutants équivalents, avec leur raison. Le balayage du tirage, dit
@@ -291,6 +325,11 @@ EQUIVALENTS = {
                                          "et l'échelle de Montgomery, que le balayage couvre "
                                          "aussi, ne sont pas nommables par le test (clé tirée "
                                          "du générateur)",
+    "rustls : enregistrement trop court accepté": "sans `checked_sub`, un enregistrement de moins "
+                                                 "de 16 octets laisse une étiquette trop courte, "
+                                                 "que la conversion en `[u8; TAG_LEN]` refuse "
+                                                 "par la même `DecryptError` ; le contrôle "
+                                                 "reste, explicite",
 }
 
 

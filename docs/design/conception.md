@@ -720,7 +720,43 @@ sous une seule fonctionnalité, `tls`, en quatre modules. Les choix :
 P-521 ; X448 ; RSA de signature ; une fonctionnalité par primitive (la
 porte jouerait 2¹² combinaisons pour un seul usage).
 
-## Sources
+### N13 — Le fournisseur de `rustls`, une crate à part (0.16.0)
+
+`onyx-rustls` branche `rustls` 0.23 sur les primitives de `tls` (N12),
+sans rien y ajouter. Les choix :
+
+- **Une crate à part**, pas une fonctionnalité d'`onyx-crypto` : `rustls`
+  tire cinq crates (protocole, chemins de certificats) qu'aucun autre
+  client ne veut, et `onyx-crypto` reste sans protocole.
+- **TLS 1.3 seulement**, trois suites, X25519 seul : ni TLS 1.2 (sa
+  fonctionnalité n'est pas activée), ni P-256 en échange de clés, ni
+  PSK hors reprise de session de `rustls`.
+- **Le numéro de `rustls`, contrôlé par Onyx** : le chiffreur passe par
+  `RecordSealer::nonce_for`, le déchiffreur par `RecordOpener::open` ; un
+  numéro hors de l'ordre fait échouer l'enregistrement au lieu de
+  réemployer un nonce (I17 tient même si `rustls` se trompait). Une clé
+  refusée par Onyx donne un chiffreur qui échoue toujours ; une clé
+  pseudo-aléatoire refusée, un expandeur qui refuse toute expansion :
+  échec fermé partout où les traits de `rustls` sont infaillibles.
+- **Aucun secret ne sort** : `extract_keys` (kTLS, export) refuse.
+- **Aucune clé privée** : le `KeyProvider` refuse ; un serveur ou un
+  client à certificat apporte son signataire. Onyx ne signe ni ECDSA ni
+  RSA (N12), et son Ed25519 signe sous domaine (N4), ce que TLS ne veut
+  pas.
+- **L'aléa** : un `Generator` d'Onyx neuf par tirage (N9), ensemencé
+  depuis la source partagée de l'appelant (`SharedEntropy`, `Send` +
+  `Sync`, que `rustls` exige) : la source ne sort jamais telle quelle.
+- **Preuve** : poignées de main réelles client–serveur, toutes deux sur ce
+  fournisseur (aucune autre pile sans C n'est disponible pour l'autre
+  bout) ; la symétrie qui masquerait une erreur commune est levée par les
+  vecteurs de RFC 8448 rejoués par les traits de `rustls`, et par ceux
+  d'`onyx-crypto` (enregistrement `Finished` au bit près).
+
+*Écarté* : `rcgen` pour les certificats d'essai (sa dépendance `time`
+porte des blocs `extern`, que le contrôle « aucun C » refuse) : l'essai
+écrit son DER lui-même ; `rustls-rustcrypto` (fournisseur tiers, autres
+versions des primitives, hors de la porte d'Onyx).
+
 
 Consultées le 2026-12-11.
 
