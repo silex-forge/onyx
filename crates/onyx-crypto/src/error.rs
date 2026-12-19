@@ -11,8 +11,8 @@ pub enum CryptoError {
     /// Étiquette AEAD fausse : chiffré, nonce, données associées ou clé
     /// modifiés, ou chiffré plus court que l'étiquette.
     Authentication,
-    /// Paramètres d’Argon2id hors des bornes d’Onyx (64 à 256 Mio, 3 ou 4
-    /// passes, 1 à 4 voies).
+    /// Paramètres de dérivation hors des bornes d’Onyx : Argon2id (64 à
+    /// 256 Mio, 3 ou 4 passes, 1 à 4 voies), ou PBKDF2 à zéro tour.
     KdfParams,
     /// Argon2id a échoué (mémoire refusée, entrée trop longue).
     Argon2,
@@ -37,7 +37,7 @@ impl fmt::Display for CryptoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Authentication => "authentification refusée",
-            Self::KdfParams => "paramètres d'Argon2id hors bornes",
+            Self::KdfParams => "paramètres de dérivation hors bornes",
             Self::Argon2 => "Argon2id a échoué",
             Self::Length => "longueur de dérivation impossible",
             Self::Random => "aléa indisponible",

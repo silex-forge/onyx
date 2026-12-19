@@ -38,7 +38,10 @@ fn errors_are_described_in_french() {
     use onyx_crypto::CryptoError;
     for (e, text) in [
         (CryptoError::Authentication, "authentification refusée"),
-        (CryptoError::KdfParams, "paramètres d'Argon2id hors bornes"),
+        (
+            CryptoError::KdfParams,
+            "paramètres de dérivation hors bornes",
+        ),
         (CryptoError::Argon2, "Argon2id a échoué"),
         (CryptoError::Length, "longueur de dérivation impossible"),
         (CryptoError::Random, "aléa indisponible"),

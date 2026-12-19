@@ -38,9 +38,19 @@ pub(crate) fn hex(s: &str) -> Vec<u8> {
         .collect()
 }
 
-#[cfg(any(feature = "aead", feature = "kdf", feature = "sign"))]
+#[cfg(any(
+    feature = "aead",
+    feature = "kdf",
+    feature = "legacy",
+    feature = "sign"
+))]
 #[allow(dead_code)]
 mod json;
 mod rfc;
-#[cfg(any(feature = "aead", feature = "kdf", feature = "sign"))]
+#[cfg(any(
+    feature = "aead",
+    feature = "kdf",
+    feature = "legacy",
+    feature = "sign"
+))]
 mod wycheproof;

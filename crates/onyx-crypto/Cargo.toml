@@ -1,6 +1,6 @@
 [package]
 name = "onyx-crypto"
-description = "Onyx : enveloppes sûres des primitives cryptographiques de Silex (Argon2id, XChaCha20-Poly1305, HKDF, SHA-256, Ed25519), types secrets"
+description = "Onyx : enveloppes sûres des primitives cryptographiques de Silex (Argon2id, XChaCha20-Poly1305, HKDF, SHA-256, Ed25519 ; SHA-1, HMAC-SHA1, PBKDF2 et AES key wrap pour WPA2), types secrets"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -26,20 +26,32 @@ random = ["dep:chacha20"]
 aead = ["random", "dep:chacha20poly1305"]
 # Ed25519 strict, sous domaine, de forme hybride.
 sign = ["dep:ed25519-dalek", "dep:curve25519-dalek"]
+# Primitives anciennes, seulement pour les protocoles qui les imposent
+# (WPA2) : SHA-1, HMAC-SHA1, PBKDF2-HMAC-SHA1, AES key wrap (RFC 3394).
+legacy = ["dep:sha1", "dep:hmac", "dep:pbkdf2", "dep:aes", "dep:aes-kw"]
 
 [dependencies]
+aes = { workspace = true, optional = true }
+aes-kw = { workspace = true, optional = true }
 argon2 = { workspace = true, optional = true }
 chacha20 = { workspace = true, optional = true }
 chacha20poly1305 = { workspace = true, optional = true }
 curve25519-dalek = { workspace = true, optional = true }
 ed25519-dalek = { workspace = true, optional = true }
 hkdf = { workspace = true, optional = true }
+hmac = { workspace = true, optional = true }
+pbkdf2 = { workspace = true, optional = true }
+sha1 = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 subtle = { workspace = true, optional = true }
 zeroize.workspace = true
 
 [dev-dependencies]
+aes-kw.workspace = true
 blake2.workspace = true
+hmac.workspace = true
+pbkdf2.workspace = true
+sha1.workspace = true
 sha2.workspace = true
 hkdf.workspace = true
 

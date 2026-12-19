@@ -13,14 +13,17 @@
 //!
 //! Chaque famille est une fonctionnalité Cargo, aucune n'est active par
 //! défaut : `hash` (module `digest`), `kdf` (`kdf`), `password` (`argon`),
-//! `random` (`rng`), `aead` (`aead`, qui active `random`) et `sign`
-//! (`sign`). Le socle (types secrets, [`Domain`], [`scrub_stack`],
+//! `random` (`rng`), `aead` (`aead`, qui active `random`), `sign`
+//! (`sign`) et `legacy` (`legacy` : SHA-1, HMAC-SHA1, PBKDF2-HMAC-SHA1 et
+//! AES key wrap, **seulement pour les protocoles anciens qui les
+//! imposent**, WPA2 aujourd'hui). Le socle (types secrets, [`Domain`], [`scrub_stack`],
 //! [`CryptoError`]) est toujours compilé et ne tire que `zeroize`.
 //!
 //! Chaque crate tierce n'est appelée que depuis un module : `aead`
 //! (`chacha20poly1305`), `rng` (`chacha20`), `kdf` (`hkdf`, `sha2`), `argon` (`argon2`),
 //! `digest` (`sha2`, `subtle`), `secret` (`zeroize`), `sign`
-//! (`ed25519-dalek`, `curve25519-dalek`).
+//! (`ed25519-dalek`, `curve25519-dalek`), `legacy` (`sha1`, `hmac`,
+//! `pbkdf2`, `aes`, `aes-kw`).
 //!
 //! Les primitives nues qui rejouent les vecteurs publics (nonce choisi,
 //! signature sans domaine, Argon2id sous les planchers) n'existent que dans
@@ -49,6 +52,9 @@
 //! ```
 //! ```compile_fail
 //! let _ = onyx_crypto::kdf::hkdf_sha512_for_vectors;
+//! ```
+//! ```compile_fail
+//! let _ = onyx_crypto::legacy::pbkdf2_hmac_sha1_for_vectors;
 //! ```
 #![no_std]
 #![forbid(unsafe_code)]
@@ -104,6 +110,23 @@ compile_error!(
      [target.<cible>] rustflags = [\"--cfg\", 'curve25519_dalek_backend=\"serial\"']"
 );
 
+// `aes` et `sha1` choisissent à l'exécution les instructions AES et SHA du
+// processeur (registres vectoriels) : sur une cible qui ne sauve pas ces
+// registres, les moteurs logiciels sont exigés (celui d'AES, « fixslice »,
+// est à temps constant et sans table).
+#[cfg(all(
+    target_arch = "x86_64",
+    not(target_feature = "sse2"),
+    feature = "legacy",
+    not(all(aes_backend = "soft", sha1_backend = "soft"))
+))]
+compile_error!(
+    "onyx-crypto (legacy) sur x86_64 sans SSE2 : moteurs portables exigés (AES et SHA-1). \
+     Ajouter à .cargo/config.toml, pour x86_64-unknown-none comme pour x86_64-unknown-uefi : \
+     [target.<cible>] rustflags = [\"--cfg\", 'aes_backend=\"soft\"', \"--cfg\", \
+     'sha1_backend=\"soft\"']"
+);
+
 extern crate alloc;
 #[cfg(test)]
 extern crate std;
@@ -113,6 +136,7 @@ extern crate std;
     any(
         feature = "aead",
         feature = "kdf",
+        feature = "legacy",
         feature = "password",
         feature = "sign"
     )
@@ -129,6 +153,8 @@ mod domain;
 mod error;
 #[cfg(feature = "kdf")]
 pub mod kdf;
+#[cfg(feature = "legacy")]
+pub mod legacy;
 #[cfg(feature = "random")]
 pub mod rng;
 pub mod secret;
@@ -143,4 +169,4 @@ pub use error::CryptoError;
 pub use kdf::hkdf_sha512;
 #[cfg(feature = "random")]
 pub use rng::{EntropySource, Generator, RandomError};
-pub use secret::{Key32, SCRUB_BYTES, SecretBytes, scrub_stack};
+pub use secret::{Key16, Key32, SCRUB_BYTES, SecretBytes, scrub_stack};

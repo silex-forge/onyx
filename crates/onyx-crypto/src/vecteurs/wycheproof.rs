@@ -278,3 +278,168 @@ mod hkdf {
         }
     }
 }
+
+#[cfg(feature = "legacy")]
+mod legacy {
+    use super::super::prelude::*;
+    use super::{Tally, cases, hex, load};
+    use crate::legacy::{self, Protocol};
+    use crate::{CryptoError, Key16, Key32};
+
+    const HMAC: &str = include_str!("../../../../tests/vecteurs/wycheproof/hmac_sha1_test.json");
+    const PBKDF2: &str =
+        include_str!("../../../../tests/vecteurs/wycheproof/pbkdf2_hmacsha1_test.json");
+    const WRAP: &str = include_str!("../../../../tests/vecteurs/wycheproof/aes_wrap_test.json");
+
+    const P: Protocol = Protocol::Wpa2;
+
+    /// Valides : l'étiquette (entière ou tronquée à 10 octets) est le début
+    /// de `hmac_sha1` et `hmac_sha1_verify` l'accepte. Invalides (étiquette
+    /// modifiée) : `Authentication`.
+    #[test]
+    fn hmac_sha1_every_vector_judged() {
+        let doc = load(HMAC, "HMACSHA1", "mac_test_schema_v1.json");
+        let mut tally = Tally::default();
+        for (_, test) in cases(&doc) {
+            let id = test.get("tcId").u64();
+            let key = hex(test.get("key").str());
+            let msg = hex(test.get("msg").str());
+            let tag = hex(test.get("tag").str());
+            let verdict = legacy::hmac_sha1_verify(P, &key, &[&msg], &tag);
+            match test.get("result").str() {
+                "valid" => {
+                    verdict.unwrap();
+                    let full = legacy::hmac_sha1(P, &key, &[&msg]);
+                    assert_eq!(&full[..tag.len()], &tag[..], "vecteur {id}");
+                    tally.accepted += 1;
+                }
+                "invalid" => {
+                    assert_eq!(verdict, Err(CryptoError::Authentication), "vecteur {id}");
+                    tally.refused += 1;
+                }
+                other => panic!("vecteur {id} : résultat {other}"),
+            }
+        }
+        if !cfg!(miri) {
+            assert_eq!(
+                tally,
+                Tally {
+                    accepted: 66,
+                    refused: 104,
+                    unrepresentable: 0
+                }
+            );
+        }
+    }
+
+    /// Tous valides, de 16 à 65 octets de sortie, par la primitive nue
+    /// (l'enveloppe publique rend 32 octets et refuse la phrase vide) ; le
+    /// cas de 16 777 216 tours compris, hors Miri (sous Miri, un vecteur
+    /// sur `STRIDE` d'au plus 64 tours).
+    #[test]
+    fn pbkdf2_hmac_sha1_every_vector_judged() {
+        let doc = load(PBKDF2, "PBKDF2-HMACSHA1", "pbkdf_test_schema.json");
+        let mut accepted = 0;
+        for (_, test) in cases(&doc) {
+            let id = test.get("tcId").u64();
+            assert_eq!(test.get("result").str(), "valid", "vecteur {id}");
+            let rounds = u32::try_from(test.get("iterationCount").u64()).unwrap();
+            // Sous Miri, au plus 64 tours (plafond de 600 s par test).
+            if cfg!(miri) && rounds > 64 {
+                continue;
+            }
+            let mut out = vec![0u8; usize::try_from(test.get("dkLen").u64()).unwrap()];
+            legacy::pbkdf2_hmac_sha1_for_vectors(
+                &hex(test.get("password").str()),
+                &hex(test.get("salt").str()),
+                rounds,
+                &mut out,
+            );
+            assert_eq!(out, hex(test.get("dk").str()), "vecteur {id}");
+            accepted += 1;
+        }
+        if !cfg!(miri) {
+            assert_eq!(accepted, 64);
+        }
+    }
+
+    /// Enveloppe sous une clé de 128 ou 256 bits, selon le groupe.
+    enum Kek {
+        Aes128(Key16),
+        Aes256(Key32),
+    }
+
+    impl Kek {
+        fn wrap(&self, key: &[u8]) -> Result<Vec<u8>, CryptoError> {
+            match self {
+                Self::Aes128(k) => legacy::aes128_wrap(P, k, key),
+                Self::Aes256(k) => legacy::aes256_wrap(P, k, key),
+            }
+        }
+
+        fn unwrap(&self, wrapped: &[u8]) -> Result<Vec<u8>, CryptoError> {
+            match self {
+                Self::Aes128(k) => legacy::aes128_unwrap(P, k, wrapped),
+                Self::Aes256(k) => legacy::aes256_unwrap(P, k, wrapped),
+            }
+            .map(|plain| plain.expose().to_vec())
+        }
+    }
+
+    /// Valides : `wrap` rend le chiffré, `unwrap` le clair. Invalides :
+    /// `unwrap` refuse, et `wrap` refuse le clair s'il est de mauvaise
+    /// taille. « Acceptables » (clé de 8 octets, que la RFC 3394 exclut :
+    /// n ≥ 2) : **refusés, écart voulu** (`Length`). Groupes AES-192 :
+    /// inexprimables (Onyx n'offre que 128 et 256 bits), comptés.
+    #[test]
+    fn aes_wrap_every_vector_judged() {
+        let doc = load(WRAP, "AES-WRAP", "keywrap_test_schema_v1.json");
+        let mut tally = Tally::default();
+        for (group, test) in cases(&doc) {
+            let id = test.get("tcId").u64();
+            let raw = hex(test.get("key").str());
+            let kek = match group.get("keySize").u64() {
+                128 => Kek::Aes128(Key16::from_bytes(raw.try_into().unwrap())),
+                256 => Kek::Aes256(Key32::from_bytes(raw.try_into().unwrap())),
+                192 => {
+                    tally.unrepresentable += 1;
+                    continue;
+                }
+                other => panic!("vecteur {id} : clé de {other} bits"),
+            };
+            let msg = hex(test.get("msg").str());
+            let ct = hex(test.get("ct").str());
+            match test.get("result").str() {
+                "valid" => {
+                    assert_eq!(kek.wrap(&msg).unwrap(), ct, "vecteur {id}");
+                    assert_eq!(kek.unwrap(&ct).unwrap(), msg, "vecteur {id}");
+                    tally.accepted += 1;
+                }
+                "invalid" => {
+                    assert!(kek.unwrap(&ct).is_err(), "vecteur {id}");
+                    if msg.len() < 16 || !msg.len().is_multiple_of(8) {
+                        assert_eq!(kek.wrap(&msg), Err(CryptoError::Length), "vecteur {id}");
+                    }
+                    tally.refused += 1;
+                }
+                "acceptable" => {
+                    assert_eq!(test.get("flags").strings(), ["ShortKey"], "vecteur {id}");
+                    assert_eq!(kek.wrap(&msg), Err(CryptoError::Length), "vecteur {id}");
+                    assert_eq!(kek.unwrap(&ct), Err(CryptoError::Length), "vecteur {id}");
+                    tally.refused += 1;
+                }
+                other => panic!("vecteur {id} : résultat {other}"),
+            }
+        }
+        if !cfg!(miri) {
+            assert_eq!(
+                tally,
+                Tally {
+                    accepted: 24,
+                    refused: 86,
+                    unrepresentable: 55
+                }
+            );
+        }
+    }
+}

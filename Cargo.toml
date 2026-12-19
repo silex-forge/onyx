@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.13.0"
+version = "0.14.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/silex-forge/onyx"
@@ -33,6 +33,14 @@ curve25519-dalek = { version = "=5.1.0", default-features = false }
 ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["fast", "zeroize"] }
 hkdf = { version = "=0.13.0", default-features = false }
 sha2 = { version = "=0.11.3", default-features = false }
+# Primitives anciennes (`legacy`) : SHA-1, HMAC-SHA1, PBKDF2-HMAC-SHA1 et
+# AES key wrap, imposées par WPA2 ; versions de la famille d'Onyx (digest
+# 0.11), `hmac` étant celle que `hkdf` tire déjà.
+aes = { version = "=0.9.4", default-features = false, features = ["zeroize"] }
+aes-kw = { version = "=0.3.1", default-features = false, features = ["zeroize"] }
+hmac = { version = "=0.13.0", default-features = false, features = ["zeroize"] }
+pbkdf2 = { version = "=0.13.0", default-features = false, features = ["hmac"] }
+sha1 = { version = "=0.11.0", default-features = false, features = ["zeroize"] }
 subtle = { version = "=2.6.1", default-features = false }
 zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 
@@ -42,13 +50,16 @@ zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_docs = "deny"
-# Les moteurs portables de `poly1305`, `chacha20` et `curve25519-dalek`,
+# Les moteurs portables de `poly1305`, `chacha20`, `curve25519-dalek`, `aes`
+# et `sha1`,
 # imposés sur `x86_64-unknown-none` (voir lib.rs et
 # docs/design/conception.md, §7).
 unexpected_cfgs = { level = "deny", check-cfg = [
     'cfg(poly1305_backend, values("soft"))',
     'cfg(chacha20_backend, values("soft"))',
     'cfg(curve25519_dalek_backend, values("serial", "simd", "fiat", "unstable_avx512"))',
+    'cfg(aes_backend, values("soft"))',
+    'cfg(sha1_backend, values("soft"))',
 ] }
 
 [workspace.lints.clippy]

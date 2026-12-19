@@ -48,6 +48,7 @@ T_DOC = ("--doc",)
 T_PARAMS = ("--test", "vecteurs")
 T_KDF = ("--test", "vecteurs", "--test", "croisement")
 T_SIGN = ("--test", "signature")
+T_LEGACY = ("--test", "ancien")
 # Une cible de fuzzing seule, dans le banc `onyx-fuzz` (nom de test en filtre).
 T_FUZZ_VERIFY = ("--lib", "ed25519_verify_alone")
 T_FUZZ_KEY = ("--lib", "ed25519_key_alone")
@@ -206,6 +207,28 @@ MUTANTS = [
       "    #[cfg(test)]\n    pub(crate) fn numbered_for_vectors(", "    pub fn numbered_for_vectors(", T_DOC),
     m("I-4 scellement à nonce choisi offert aux clients", "aead.rs",
       "#[cfg(test)]\npub(crate) fn seal_for_vectors(", "pub fn seal_for_vectors(", T_DOC),
+    # --- primitives anciennes (`legacy`, 0.14.0).
+    m("legacy : étiquette tronquée de toute longueur", "legacy.rs",
+      "    if !(MIN_TRUNCATED_TAG..=SHA1_LEN).contains(&tag.len()) {", "    if false {", T_LEGACY),
+    m("legacy : clé de 8 octets enveloppée", "legacy.rs",
+      "    if len < MIN_WRAPPED_KEY || !len.is_multiple_of(8) {",
+      "    if !len.is_multiple_of(8) {", T_LEGACY),
+    m("legacy : PBKDF2 à zéro tour", "legacy.rs", "    if rounds == 0 {", "    if false {",
+      T_LEGACY),
+    m("legacy : PBKDF2 sans phrase secrète", "legacy.rs", "    if password.is_empty() {",
+      "    if false {", T_LEGACY),
+    m("legacy : intégrité confondue avec la taille", "legacy.rs",
+      "        aes_kw::Error::IntegrityCheckFailed => CryptoError::Authentication,",
+      "        aes_kw::Error::IntegrityCheckFailed => CryptoError::Length,", T_LEGACY),
+    m("legacy : PBKDF2 sans balayage", "legacy.rs",
+      "    scrubbed(|| pbkdf2_raw(password, salt, rounds, key.bytes_mut()));",
+      "    pbkdf2_raw(password, salt, rounds, key.bytes_mut());", T_STACK, BOTH),
+    m("legacy : désenveloppement sans balayage", "legacy.rs",
+      "    scrubbed(|| unwrap(wrapped, plain.expose_mut())).map_err(",
+      "    " + UNSCRUBBED + "unwrap(wrapped, plain.expose_mut())).map_err(", T_STACK, BOTH),
+    m("legacy : PBKDF2 nu offert aux clients", "legacy.rs",
+      "#[cfg(test)]\npub(crate) fn pbkdf2_hmac_sha1_for_vectors(",
+      "pub fn pbkdf2_hmac_sha1_for_vectors(", T_DOC),
 ]
 
 # Mutants équivalents, avec leur raison. Le balayage du tirage, dit

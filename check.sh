@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Porte de qualité d'Onyx : documents, format, lints, tests, documentation,
 # chaque combinaison de fonctionnalités (familles seules, toutes, celles des
-# clients, puis les 64 pour clippy), effacement mesuré en profil optimisé et
+# clients, puis toutes pour clippy), effacement mesuré en profil optimisé et
 # mutants écrits à la main, construction sans `std` et garde du plantage de
 # rustc, absence de code C, essai de la porte elle-même, fuzzing court, Miri. Chaque étape vérifie ce qui existe. Construction
 # reproductible pour un chemin donné : Cargo.lock versionné, toute commande
@@ -88,10 +88,11 @@ if [[ "$MODE" != "--miri-only" ]]; then
     # bibliothèque reste `no_std` + `alloc`.
     combos=(
         ""
-        hash kdf password random aead sign
-        "aead,hash,kdf,password,random,sign"
+        hash kdf password random aead sign legacy
+        "aead,hash,kdf,legacy,password,random,sign"
         "hash,sign"                     # Géode
         "aead,hash,kdf,password,random" # Obsidienne
+        "legacy"                        # Tourmaline (WPA2)
     )
     for features in "${combos[@]}"; do
         step "fonctionnalités [${features:-socle seul}] : clippy, tests, doc, no_std"
@@ -102,14 +103,15 @@ if [[ "$MODE" != "--miri-only" ]]; then
         cargo build "${one[@]}" --quiet --target x86_64-unknown-none
     done
 
-    # Les 64 combinaisons des six familles passent `clippy -D warnings`, code
-    # de test compris (relecture N-12 : quatorze avertissaient, que les dix
-    # combinaisons ci-dessus ne jouaient pas).
-    step "les 64 combinaisons de fonctionnalités : clippy -D warnings"
-    families=(hash kdf password random aead sign)
-    for ((mask = 0; mask < 64; mask++)); do
+    # Toutes les combinaisons des familles (2^n) passent `clippy -D
+    # warnings`, code de test compris (relecture N-12 : quatorze des 64 de
+    # 0.13.0 avertissaient, que les combinaisons ci-dessus ne jouaient pas).
+    families=(hash kdf password random aead sign legacy)
+    total=$((1 << ${#families[@]}))
+    step "les $total combinaisons de fonctionnalités : clippy -D warnings"
+    for ((mask = 0; mask < total; mask++)); do
         features=""
-        for ((bit = 0; bit < 6; bit++)); do
+        for ((bit = 0; bit < ${#families[@]}; bit++)); do
             if (((mask >> bit) & 1)); then features+="${features:+,}${families[bit]}"; fi
         done
         cargo clippy --locked --quiet -p onyx-crypto --no-default-features \
@@ -118,7 +120,7 @@ if [[ "$MODE" != "--miri-only" ]]; then
             exit 1
         }
     done
-    echo "64 combinaisons sur 64 sans avertissement"
+    echo "$total combinaisons sur $total sans avertissement"
 
     # Garde du plantage de rustc 1.96.0 (SIGILL sur `poly1305` AVX2 et sur
     # le dorsal vectoriel de `curve25519-dalek` pour x86_64-unknown-none) :
@@ -144,6 +146,7 @@ if [[ "$MODE" != "--miri-only" ]]; then
     soft_random='--cfg chacha20_backend="soft"'
     soft_aead='--cfg poly1305_backend="soft" --cfg chacha20_backend="soft"'
     soft_sign='--cfg curve25519_dalek_backend="serial"'
+    soft_legacy='--cfg aes_backend="soft" --cfg sha1_backend="soft"'
     # x86_64-unknown-uefi (Galet) plante comme la cible nue (relecture S-3,
     # vérifié en 0.7.1) : la garde la couvre aussi.
     for bare in x86_64-unknown-none x86_64-unknown-uefi; do
@@ -156,6 +159,11 @@ if [[ "$MODE" != "--miri-only" ]]; then
         refused aead "$soft_random"
         refused sign ""
         refused sign "$soft_aead"
+        refused legacy ""
+        refused legacy "$soft_aead"
+        refused legacy '--cfg aes_backend="soft"'
+        refused legacy '--cfg sha1_backend="soft"'
+        RUSTFLAGS="$soft_legacy" cargo build "${nostd[@]}" --features legacy
         RUSTFLAGS="$soft_random" cargo build "${nostd[@]}" --features hash,kdf,password,random
         RUSTFLAGS="$soft_aead" cargo build "${nostd[@]}" --features aead
         RUSTFLAGS="$soft_sign" cargo build "${nostd[@]}" --features sign

@@ -5,20 +5,23 @@ Copyright (c) les auteurs d'Onyx — MIT OR Apache-2.0
 Onyx est la couche cryptographique commune du système Silex. Il est issu du
 dépôt d'Obsidienne (même licence), dont il garde l'historique. Il ne copie
 aucun code tiers : les primitives cryptographiques (crates RustCrypto
-chacha20poly1305, hkdf, sha2, argon2, zeroize, et subtle de
+chacha20poly1305, hkdf, sha2, argon2, zeroize, sha1, hmac, pbkdf2, aes,
+aes-kw, et subtle de
 dalek-cryptography, sous MIT OR Apache-2.0 ou BSD-3-Clause selon la crate)
 sont téléchargées par Cargo et listées, avec version, licence et état
 d'audit, dans docs/dependencies.md. Le générateur SplitMix64 du banc de
 fuzzing suit la publication de Steele, Lea et Flood (OOPSLA 2014). Les
 normes citées (RFC 8439, RFC 5869, RFC 9106, RFC 8032, RFC 8452,
-draft-irtf-cfrg-xchacha, FIPS 180-4) le sont par référence, sans copie.
+draft-irtf-cfrg-xchacha, FIPS 180-4, RFC 2104, RFC 2202, RFC 8018,
+RFC 6070, RFC 3394, IEEE 802.11-2020) le sont par référence, sans copie.
 
 Vecteurs de test de Wycheproof
 ------------------------------
-tests/vecteurs/wycheproof/ contient, sans aucun changement, quatre fichiers
+tests/vecteurs/wycheproof/ contient, sans aucun changement, sept fichiers
 du projet Wycheproof (C2SP), répertoire testvectors_v1/ :
 ed25519_test.json, xchacha20_poly1305_test.json, hkdf_sha256_test.json,
-hkdf_sha512_test.json.
+hkdf_sha512_test.json, hmac_sha1_test.json, pbkdf2_hmacsha1_test.json,
+aes_wrap_test.json.
   Provenance : https://github.com/C2SP/wycheproof
   Révision   : c0cfeee0654850a5f407628a00381e6e685227cd (2026-11-29)
   Licence    : Apache License 2.0, copiée dans

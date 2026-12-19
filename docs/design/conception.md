@@ -47,13 +47,14 @@ défaut** (N6) : un client ne compile que ce qu'il emploie.
 
 | Fonctionnalité | Modules | Crates tirées |
 |---|---|---|
-| (socle, toujours) | `Key32`, `SecretBytes`, `Domain`, `scrub_stack`, `CryptoError` | `zeroize` |
+| (socle, toujours) | `Key32`, `Key16`, `SecretBytes`, `Domain`, `scrub_stack`, `CryptoError` | `zeroize` |
 | `hash` | `digest` | `sha2`, `subtle` |
 | `kdf` | `kdf` | `hkdf`, `sha2` |
 | `password` | `argon` | `argon2` |
 | `random` | `rng` (`EntropySource`, `Generator`), `Key32::random`, `SigningKey::random` (avec `sign`) | `chacha20` |
 | `aead` | `aead` ; active `random`, seul moyen de faire naître un nonce | `chacha20poly1305` |
 | `sign` | `sign` | `ed25519-dalek`, `curve25519-dalek` |
+| `legacy` (0.14.0) | `legacy` : SHA-1, HMAC-SHA1, PBKDF2-HMAC-SHA1, AES key wrap, pour les protocoles anciens qui les imposent seulement (N11) | `sha1`, `hmac`, `pbkdf2`, `aes`, `aes-kw` |
 
 Les variantes de `CryptoError` existent quelles que soient les
 fonctionnalités : un `match` d'un client ne dépend pas de ce qu'un autre
@@ -78,17 +79,23 @@ client active dans le même arbre (Cargo unifie les fonctionnalités).
 | `sign::SigningKey` | clé secrète Ed25519 (`from_seed`, `random`), effacée, ni `Clone` ni `Copy`, `Debug` muet |
 | `sign::Signature` | moitié Ed25519 de 64 octets ; moitié post-quantique réservée |
 | `SigningKey::sign(domain, message)`, `sign::verify(key, domain, message, signature)` | signature déterministe et vérification stricte du message encadré par `sign::signed_message` |
+| `legacy::Protocol` | protocole ancien qui impose ces primitives ; une seule variante, `Wpa2` ; chaque fonction de `legacy` l'exige (N11) |
+| `legacy::sha1`, `legacy::hmac_sha1` | empreinte et étiquette de 20 octets ; l'étiquette est rendue dans un tableau : si elle sert de clé (PRF de WPA2), à l'appelant de l'effacer |
+| `legacy::hmac_sha1_verify(protocole, clé, morceaux, étiquette)` | étiquette entière ou tronquée à gauche (10 à 20 octets), comparée à temps constant ; `Authentication` sinon |
+| `legacy::pbkdf2_hmac_sha1(protocole, phrase, sel, tours)` | 32 octets en `Key32` (PSK de WPA2) ; phrase vide (`EmptyPassphrase`) et zéro tour (`KdfParams`) refusés |
+| `legacy::aes128_wrap`, `aes256_wrap`, `aes128_unwrap`, `aes256_unwrap` | RFC 3394 sous une `Key16` ou une `Key32` ; clé à envelopper : multiple de 8 octets, au moins 16 ; la clé désenveloppée sort en `SecretBytes` ; contrôle d'intégrité faux : `Authentication` |
 | `scrub_stack`, `SCRUB_BYTES` | réécrit 48 Kio de pile morte, après chaque opération qui touche un secret |
 | `CryptoError` | refus sans donnée : la nature, jamais le détail |
 
-Huit primitives nues (`*_for_vectors`) rejouent les vecteurs publics
+Neuf primitives nues (`*_for_vectors`) rejouent les vecteurs publics
 (ChaCha20-Poly1305 à nonce de 12 octets, XChaCha20-Poly1305 à nonce choisi,
 générateur à numéro choisi, HKDF-SHA-256, HKDF-SHA-512 brute, Argon2id
-complet, Ed25519 sans domaine en signature et en vérification).
+complet, Ed25519 sans domaine en signature et en vérification, et depuis
+0.14.0 PBKDF2-HMAC-SHA1 de longueur quelconque et sans refus).
 Depuis 0.4.0 (relecture I-4), elles sont **privées et n'existent qu'en
 construction de test** (`#[cfg(test)]`, module `src/vecteurs/`) : un client
 ne peut ni choisir un nonce, ni signer hors domaine, ni descendre sous les
-planchers d'Argon2id, ce que huit tests `compile_fail` de `lib.rs` prouvent.
+planchers d'Argon2id, ce que neuf tests `compile_fail` de `lib.rs` prouvent.
 Toutes rendent une erreur plutôt qu'une sortie mise à zéro (M-2).
 `Domain::new` prend un littéral dont la longueur est dans le type et refuse
 l'étiquette vide **à la compilation** ; `Domain::try_new` prend une tranche
@@ -384,6 +391,8 @@ chaîne.
 | `tests/vecteurs/wycheproof/ed25519_test.json` | 210 vecteurs Ed25519 de vérification (111 clés) | Wycheproof (C2SP), révision `c0cfeee0654850a5f407628a00381e6e685227cd` du 2026-11-29, `testvectors_v1/`, Apache-2.0, copié tel quel |
 | `tests/vecteurs/wycheproof/xchacha20_poly1305_test.json` | 315 vecteurs XChaCha20-Poly1305 | idem |
 | `tests/vecteurs/wycheproof/hkdf_sha256_test.json`, `hkdf_sha512_test.json` | 86 et 83 vecteurs HKDF | idem |
+| `tests/ancien.rs` (0.14.0) | SHA-1 (dont le million de « a »), HMAC-SHA1, PBKDF2-HMAC-SHA1, AES-128 et AES-256 key wrap ; refus (étiquette tronquée, chaque bit, tailles) | FIPS 180-4, RFC 2202 (cas 1, 2, 3, 6, 7), RFC 6070, IEEE 802.11-2020 annexe J.4.2 (deux PSK, recoupées par OpenSSL), RFC 3394 § 4.1 et § 4.6 |
+| `tests/vecteurs/wycheproof/hmac_sha1_test.json`, `pbkdf2_hmacsha1_test.json`, `aes_wrap_test.json` (0.14.0) | 170, 64 et 165 vecteurs | Wycheproof, même révision |
 
 Le générateur appelle OpenSSL et la référence C : il n'est pas versé au
 dépôt (D28). Ses sorties le sont, avec les outils et leurs versions en tête
@@ -403,6 +412,9 @@ en silence, et le nombre lu égale le nombre annoncé par le fichier :
 | XChaCha20-Poly1305 | 246 (tous les valides) : `open` rend le clair, `seal` sous le même nonce rend le même chiffré | 60 (étiquette ou chiffré modifiés) : `Authentication` | 9 : nonces de 0 à 32 octets autres que 24 (`InvalidNonceSize`) ; `open` ne prend que `[u8; 24]` |
 | HKDF-SHA-256 (par la même crate) | 83 | 3 (sortie au-delà de 255 blocs) : `Length` | 0 |
 | HKDF-SHA-512 brute (extraction et expansion de `hkdf_sha512`, sans son encadrement) | 80 | 3 : `Length` | 0 |
+| HMAC-SHA1 (étiquettes de 10 et 20 octets) | 66 | 104 (étiquette modifiée) : `Authentication` | 0 |
+| PBKDF2-HMAC-SHA1 (primitive nue : sorties de 16 à 65 octets, phrase vide, 16 777 216 tours) | 64 | 0 | 0 |
+| AES key wrap (clés de 128 et 256 bits) | 24 | 86 : 84 invalides (`Authentication` ou `Length`), plus les 2 « acceptables » | 55 : groupes à clé de 192 bits (Onyx n'offre que 128 et 256) |
 
 **Écart avec Wycheproof, voulu** : les 29 vecteurs Ed25519 « acceptables »
 (21 à clé `MixedOrderPublicKey`, 8 à clé `SmallOrderPublicKey`, signature
@@ -411,7 +423,11 @@ elle-même qui l'est (`InvalidKey`, N3) : une clé honnête, `[s]B`, n'a jamais
 de composante de torsion. Wycheproof admet ce choix (« implementations may
 reject them under a stricter subgroup policy »). Un test vérifie, groupe par
 groupe, que les clés refusées par Onyx sont exactement celles de ces
-vecteurs. Aucun autre écart. ChaCha20-Poly1305 à nonce de 12 octets n'est
+vecteurs. **Second écart, voulu (0.14.0)** : les 2 vecteurs AES key wrap
+« acceptables » (`ShortKey` : envelopper 8 octets) sont refusés (`Length`)
+dans les deux sens : la RFC 3394 exige au moins deux blocs de 64 bits
+(n ≥ 2), et Wycheproof note que certaines bibliothèques les refusent. Aucun
+autre écart. ChaCha20-Poly1305 à nonce de 12 octets n'est
 pas rejoué par Wycheproof : Onyx n'en offre pas l'ouverture (TLS, plus
 tard).
 
@@ -428,6 +444,7 @@ entier.
 | `ed25519-dalek` | 3.0.0 | aucun que nous ayons pu sourcer à cette version |
 | `argon2` | 0.6.0 | aucun [S2] |
 | `hkdf`, `sha2`, `subtle`, `zeroize` | voir [dépendances](../dependencies.md) | aucun connu |
+| `sha1`, `hmac`, `pbkdf2`, `aes`, `aes-kw` (0.14.0) | voir [dépendances](../dependencies.md) | aucun connu à ces versions |
 
 Écart accepté le 2026-12-11 (question Q1 d'Obsidienne), compensé par la
 section 8 et le fuzzing. **Un audit d'Onyx et de ces crates est exigé avant
@@ -526,10 +543,11 @@ Décision du contrôleur, pour la légèreté. `hash`, `kdf`, `password`,
 seul. *Raison* : Géode ne compile plus Argon2 ni ChaCha20-Poly1305, et
 `geode-format` peut ne prendre que SHA-256 ; la garde de la cible sans `std`
 n'exige que les options des familles activées. *Coût* : un client doit
-nommer ses familles ; `check.sh` construit et teste dix combinaisons (le
-socle, chaque famille seule, toutes, et celles de Géode et d'Obsidienne) et
-passe les 64 sous `clippy -D warnings` (relecture 2, N-12 : quatorze
-avertissaient sans échouer) ; les
+nommer ses familles ; `check.sh` construit et teste le socle, chaque
+famille seule, toutes, et les combinaisons des clients (Géode, Obsidienne,
+et Tourmaline depuis 0.14.0, `legacy` en septième famille), et passe toutes
+les combinaisons, 2ⁿ pour n familles, sous `clippy -D warnings` (relecture
+2, N-12 : quatorze des 64 avertissaient sans échouer) ; les
 fonctionnalités s'unifient dans un arbre, donc un client peut recevoir plus
 que ce qu'il demande, jamais moins. `ct_eq` reste dans `hash` (module
 `digest`) : un client qui compare des secrets prend `hash`. *Écarté* : un
@@ -598,6 +616,27 @@ Relecture 2, N-2 : une matière d'entrée sans aucun octet rendait une clé qui
 ne dépend d'aucun secret ; elle est refusée (`CryptoError::EmptyKeyMaterial`),
 comme une phrase vide l'est par Argon2id (M-3).
 
+### N11 — Primitives anciennes nommées par leur protocole (0.14.0)
+
+Tourmaline (WPA2-Personnel) a besoin de HMAC-SHA1 (PRF et MIC des trames
+EAPOL-Key), de PBKDF2-HMAC-SHA1 (PSK) et de l'AES key wrap (clé de groupe) ;
+il les avait écrits en proposition (`onyx-ajouts`), enveloppes des mêmes
+crates de RustCrypto. Ils entrent dans Onyx sous une fonctionnalité,
+`legacy`, et chaque fonction exige un `legacy::Protocol` : l'appel dit pour
+quel protocole il existe, et ajouter un protocole est une décision écrite
+ici. *Raison* : SHA-1 n'est plus résistant aux collisions ; rien ne doit
+pouvoir le prendre pour une empreinte ordinaire. HMAC-SHA1 et PBKDF2 n'en
+dépendent pas. Les sorties secrètes ont un type : la PSK une `Key32`, la
+clé désenveloppée des `SecretBytes`, la clé de chiffrement de clé une
+`Key16` (nouveau type du socle) ou une `Key32`. L'étiquette HMAC-SHA1 reste
+un tableau (publique comme MIC, secrète comme PRF : à l'appelant de
+l'effacer), et la vérification d'une étiquette tronquée compare à temps
+constant, de 10 à 20 octets. Sur la cible sans SSE2, les moteurs logiciels
+d'AES (« fixslice », sans table) et de SHA-1 sont exigés, comme pour
+ChaCha20 (§7). *Écarté* : une fonctionnalité nommée d'après le client
+(`wpa2`) ; deux familles (`sha1`, `keywrap`), qui doubleraient encore les
+combinaisons de la porte pour un seul client ; AES-192 (aucun usage).
+
 ## Sources
 
 Consultées le 2026-12-11.
@@ -621,7 +660,8 @@ Consultées le 2026-12-11.
 - K. Chalkias, F. Garillot, V. Nikolaenko, *Taming the many EdDSAs*, SSR
   2020.
 - RFC 8439, RFC 5869, RFC 9106, RFC 8032, draft-irtf-cfrg-xchacha-03,
-  FIPS 180-4.
+  FIPS 180-4 ; et depuis 0.14.0 RFC 2104, RFC 2202, RFC 8018, RFC 6070,
+  RFC 3394, IEEE 802.11-2020 annexe J.4.
 - Wycheproof (C2SP), `testvectors_v1/`, révision
   `c0cfeee0654850a5f407628a00381e6e685227cd` :
   <https://github.com/C2SP/wycheproof>

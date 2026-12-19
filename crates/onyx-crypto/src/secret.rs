@@ -44,7 +44,12 @@ impl Key32 {
     }
 
     /// Clé nulle, sur le tas, que l'on remplit ensuite en place.
-    #[cfg(any(feature = "kdf", feature = "password", feature = "random"))]
+    #[cfg(any(
+        feature = "kdf",
+        feature = "legacy",
+        feature = "password",
+        feature = "random"
+    ))]
     pub(crate) fn zeroed() -> Self {
         Self(Box::new([0; 32]))
     }
@@ -69,7 +74,7 @@ impl Key32 {
 
     /// Zone modifiable, pour qu'une dérivation écrive directement dans la
     /// clé (aucune copie intermédiaire).
-    #[cfg(any(feature = "kdf", feature = "password"))]
+    #[cfg(any(feature = "kdf", feature = "legacy", feature = "password"))]
     pub(crate) fn bytes_mut(&mut self) -> &mut [u8; 32] {
         &mut self.0
     }
@@ -85,6 +90,43 @@ impl Drop for Key32 {
 impl fmt::Debug for Key32 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Key32(…)")
+    }
+}
+
+/// Clé de 16 octets (AES-128), rangée sur le tas dès sa création et effacée
+/// à la libération, comme [`Key32`]. Ni `Clone` ni `Copy` :
+///
+/// ```compile_fail,E0599
+/// let k = onyx_crypto::Key16::from_bytes([0; 16]);
+/// let copie = k.clone();
+/// ```
+pub struct Key16(Box<[u8; 16]>);
+
+impl Key16 {
+    /// Clé de ces octets (même remarque que [`Key32::from_bytes`] sur la
+    /// copie que garde l'appelant).
+    #[must_use]
+    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(Box::new(bytes))
+    }
+
+    /// Octets de la clé.
+    #[must_use]
+    pub fn expose(&self) -> &[u8; 16] {
+        &self.0
+    }
+}
+
+impl Drop for Key16 {
+    fn drop(&mut self) {
+        let bytes: &mut [u8; 16] = &mut self.0;
+        bytes.zeroize();
+    }
+}
+
+impl fmt::Debug for Key16 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Key16(…)")
     }
 }
 
@@ -178,6 +220,7 @@ pub fn scrub_stack() {
 #[cfg_attr(
     not(any(
         feature = "kdf",
+        feature = "legacy",
         feature = "password",
         feature = "random",
         feature = "sign"
@@ -196,6 +239,7 @@ pub(crate) fn scrubbed<T>(work: impl FnOnce() -> T) -> T {
 #[cfg_attr(
     not(any(
         feature = "kdf",
+        feature = "legacy",
         feature = "password",
         feature = "random",
         feature = "sign"

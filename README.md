@@ -6,8 +6,10 @@ système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
 ses projets portent des noms de pierres et vivent sous
 [`silex-forge`](https://github.com/silex-forge).
 
-**État : 0.13.0 — la seconde relecture adverse est corrigée, de 0.8.0 à
-0.13.0 : générateur déterministe interne (0.8.0), paramètres d'Argon2id
+**État : 0.14.0 — les primitives anciennes que WPA2 impose (SHA-1,
+HMAC-SHA1, PBKDF2-HMAC-SHA1, AES key wrap) entrent dans Onyx, sous la
+fonctionnalité `legacy`, pour le Wi-Fi de Tourmaline. La seconde relecture
+adverse a été corrigée de 0.8.0 à 0.13.0 : générateur déterministe interne (0.8.0), paramètres d'Argon2id
 bornés par construction (0.9.0), vérification stricte des signatures prouvée
 (0.10.0), sel de HKDF encadré, ce qui **change tous les octets dérivés**
 (0.11.0), un seul mécanisme d'effacement de la pile et une zone réécrite
@@ -29,19 +31,23 @@ version employée.** Les seules exceptions sourcées portent sur des versions
 anciennes : `chacha20poly1305` a été audité par NCC Group en 2020, sur la
 série 0.3 (Onyx emploie la 0.11) ; `curve25519-dalek` a été audité par
 Quarkslab en 2019, sur la série 1.x (Onyx emploie la 5.1.0, sous
-`ed25519-dalek` 3.0.0). `argon2`, `hkdf`, `sha2`, `subtle`, `zeroize` et
-`ed25519-dalek` 3.0.0 n'ont, à notre connaissance, aucun audit publié. Onyx
+`ed25519-dalek` 3.0.0). `argon2`, `hkdf`, `sha2`, `subtle`, `zeroize`,
+`ed25519-dalek` 3.0.0, et depuis 0.14.0 `sha1`, `hmac`, `pbkdf2`, `aes` et
+`aes-kw`, n'ont, à notre connaissance, aucun audit publié. Onyx
 lui-même n'a jamais été audité.
 
 Ce qui compense, sans remplacer un audit :
 
 - versions **figées exactement** (`=X.Y.Z`) et `Cargo.lock` versionné ;
 - vecteurs officiels (RFC 8439, draft XChaCha A.3.1, RFC 5869, RFC 9106,
-  RFC 8032, FIPS 180-4) et cas limites connus d'Ed25519 ;
+  RFC 8032, FIPS 180-4, RFC 2202, RFC 6070, RFC 3394, IEEE 802.11 annexe
+  J.4) et cas limites connus d'Ed25519 ;
 - vecteurs de **Wycheproof** (Ed25519, XChaCha20-Poly1305, HKDF-SHA-256 et
-  SHA-512 : 694 vecteurs, tous jugés), copiés avec leur provenance ; un seul
-  écart, voulu et vérifié : les clés Ed25519 de petit ordre ou à torsion,
-  que Wycheproof dit « acceptables », sont refusées ;
+  SHA-512, HMAC-SHA1, PBKDF2-HMAC-SHA1, AES key wrap : 1 093 vecteurs, tous
+  jugés), copiés avec leur provenance ; deux écarts, voulus et vérifiés :
+  les clés Ed25519 de petit ordre ou à torsion, et l'enveloppe d'une clé de
+  8 octets (que la RFC 3394 exclut), que Wycheproof dit « acceptables »,
+  sont refusées ;
 - vecteurs indépendants, engendrés une fois hors du dépôt par OpenSSL et la
   référence C d'Argon2, dont la provenance est écrite dans chaque fichier ;
 - fuzzing déterministe, mutations, Miri.
@@ -82,8 +88,8 @@ Ce qui compense, sans remplacer un audit :
   que dans la construction de test d'Onyx, pour rejouer les vecteurs
   publics ; un test de compilation prouve qu'un client ne peut pas les
   nommer (depuis 0.4.0).
-- **Les clés s'effacent et ne s'impriment pas** : `Key32`, `SigningKey` et
-  `SecretBytes` vivent sur le tas dès leur création (les déplacer ne copie
+- **Les clés s'effacent et ne s'impriment pas** : `Key32`, `Key16`,
+  `SigningKey` et `SecretBytes` vivent sur le tas dès leur création (les déplacer ne copie
   qu'un pointeur), sont effacées à la libération sur toute leur capacité,
   ne sont ni `Clone` ni `Copy`, et leur `Debug` ne montre que leur forme.
 - **La pile morte est réécrite, et c'est mesuré dans les deux profils** :
@@ -95,8 +101,10 @@ Ce qui compense, sans remplacer un audit :
   primitive. *Limite* : une source d'entropie qui emploierait plus de pile
   que cette zone n'est pas couverte. `tests/effacement.rs` lit 64 Kio de pile
   morte après `hkdf_sha512`, `seal`, `open`, `argon2id`, `Generator::new`,
-  `Key32::random`, `SigningKey::from_seed` et `sign`, chacune seule, et n'y
-  trouve ni la sortie, ni l'IKM, ni le PRK, ni la clé, ni le clair, ni les
+  `Key32::random`, `SigningKey::from_seed`, `sign`, `pbkdf2_hmac_sha1` et
+  `aes128_unwrap`, chacune seule, et n'y trouve ni la sortie, ni l'IKM, ni
+  le PRK, ni la clé, ni le clair, ni la phrase secrète ou sa clé HMAC
+  masquée, ni les
   graines du générateur (même laissées par la source dans sa propre pile),
   ni la clé tirée, ni la graine de signature, son préfixe, son scalaire ou
   le nonce `r`, en profil de test comme en profil optimisé (`--release`),
@@ -117,7 +125,16 @@ Ce qui compense, sans remplacer un audit :
   détenteur de la clé sait fabriquer et que la vérification ordinaire
   d'`ed25519-dalek` accepte, est refusée (test et cible de fuzzing, qui
   échouent tous deux si `verify_strict` devient `verify`).
-- **Les comparaisons de secrets sont à temps constant** (`digest::ct_eq`).
+- **Les comparaisons de secrets sont à temps constant** (`digest::ct_eq`,
+  et la vérification d'une étiquette HMAC-SHA1 tronquée).
+- **Les primitives anciennes disent pourquoi elles existent** : SHA-1,
+  HMAC-SHA1, PBKDF2-HMAC-SHA1 et AES key wrap ne se compilent qu'avec la
+  fonctionnalité `legacy`, et chaque appel nomme le protocole qui les impose
+  (`legacy::Protocol::Wpa2`, seule variante) ; un protocole de plus est une
+  décision d'Onyx. Une étiquette tronquée sous 10 octets, une clé à
+  envelopper de moins de 16 octets, PBKDF2 à zéro tour ou sans phrase
+  secrète sont refusés ; la PSK sort en `Key32`, la clé désenveloppée en
+  `SecretBytes` (depuis 0.14.0).
 - **Argon2id ne tourne que sur des paramètres bornés** : il n'existe qu'un
   type de paramètres, `KdfParams`, et qu'un constructeur, qui refuse avant
   tout calcul ce qui sort de 64 à 256 Mio, de 3 ou 4 passes, de 1 à 4 voies ;
@@ -176,7 +193,7 @@ Ce qui compense, sans remplacer un audit :
   séparation de domaine à la dérivation, pas le type, qui sépare les
   usages.
 
-## Ce qu'il y a dedans (0.13.0)
+## Ce qu'il y a dedans (0.14.0)
 
 Chaque famille est une fonctionnalité Cargo ; **aucune n'est active par
 défaut**.
@@ -189,7 +206,8 @@ défaut**.
 | `hash` | `digest` | SHA-256 d'un tenant ou en flux, comparaison à temps constant | `sha2`, `subtle` =2.6.1 |
 | `sign` | `sign` | Ed25519 strict, sous domaine, de forme hybride | `ed25519-dalek` =3.0.0, `curve25519-dalek` =5.1.0 |
 | `random` | `rng` | `EntropySource`, fournie par l'appelant ; `Generator` (ChaCha20), d'où sortent clés et nonces | `chacha20` =0.10.2 |
-| (socle) | `secret` | `Key32`, `SecretBytes`, `Domain`, `scrub_stack`, `CryptoError` | `zeroize` =1.9.2 |
+| `legacy` | `legacy` | **pour les protocoles anciens qui les imposent seulement** (WPA2) : SHA-1, HMAC-SHA1 et sa vérification tronquée à temps constant, PBKDF2-HMAC-SHA1, AES-128 et AES-256 key wrap (RFC 3394) | `sha1` =0.11.0, `hmac` =0.13.0, `pbkdf2` =0.13.0, `aes` =0.9.4, `aes-kw` =0.3.1 |
+| (socle) | `secret` | `Key32`, `Key16`, `SecretBytes`, `Domain`, `scrub_stack`, `CryptoError` | `zeroize` =1.9.2 |
 
 La suite, client par client (chiffrement par étendue pour Ardoise, à nonce
 aléatoire rangé dans le pointeur, décidé ; hachage de mot de passe stockable
@@ -226,9 +244,9 @@ avec `Cargo.toml` et `Cargo.lock` (c'est ce que fait Obsidienne) :
 onyx-crypto = { git = "https://github.com/silex-forge/onyx", rev = "<SHA complet>", default-features = false, features = ["sign", "hash"] }
 ```
 
-Les combinaisons de Géode (`sign`, `hash`) et d'Obsidienne (`password`,
-`kdf`, `aead`, `random`, `hash`) sont construites et testées par `check.sh`,
-comme chaque famille seule.
+Les combinaisons de Géode (`sign`, `hash`), d'Obsidienne (`password`,
+`kdf`, `aead`, `random`, `hash`) et de Tourmaline (`legacy`) sont
+construites et testées par `check.sh`, comme chaque famille seule.
 
 **Sur une cible x86_64 sans SSE2** — `x86_64-unknown-none`, et aussi
 `x86_64-unknown-uefi` (vérifié en 0.7.1) —, rustc 1.96.0 plante (SIGILL
@@ -247,20 +265,26 @@ rustflags = [
     "--cfg", 'poly1305_backend="soft"',
     # sign
     "--cfg", 'curve25519_dalek_backend="serial"',
+    # legacy : AES (« fixslice », sans table) et SHA-1 logiciels
+    "--cfg", 'aes_backend="soft"',
+    "--cfg", 'sha1_backend="soft"',
 ]
 ```
 
 Sans elles, `onyx-crypto` refuse de se construire sur cette cible et affiche
 la marche à suivre, au lieu de laisser rustc planter. `hash`, `kdf` et
 `password` n'en demandent aucune ; `random` exige le moteur portable de
-`chacha20` depuis 0.8.0 (son générateur l'emploie).
+`chacha20` depuis 0.8.0 (son générateur l'emploie) ; `legacy` ceux d'`aes`
+et de `sha1` depuis 0.14.0 : ces crates choisiraient à l'exécution les
+instructions AES et SHA du processeur, qui emploient des registres
+vectoriels que ces cibles ne sauvent pas.
 
 ## Vérifier
 
 ```sh
 ./check.sh             # tout : documents, fmt, clippy, tests, mutants,
-                       # doc, dix combinaisons de fonctionnalités (tests,
-                       # no_std) et les 64 sous clippy, garde, aucun C,
+                       # doc, douze combinaisons de fonctionnalités (tests,
+                       # no_std) et les 128 sous clippy, garde, aucun C,
                        # essai de la porte et ses mutants, fuzzing court,
                        # Miri
 ./check.sh --no-miri   # sans Miri
@@ -272,7 +296,7 @@ graine (`onyx-fuzz <cible> --case GRAINE`). Une étape n'est verte que si
 elle a produit tous ses résultats attendus (nombre de tests Miri, de cibles
 de fuzzing, de mutants jugés). Sous Miri, un test ignoré n'est pas un test
 vert : la porte compte à part les tests exécutés et les ignorés, et exige
-pour chaque ignoré une raison écrite dans `scripts/miri-ignores.txt` (deux
+pour chaque ignoré une raison écrite dans `scripts/miri-ignores.txt` (quatre
 aujourd'hui, trop longs pour l'interpréteur, joués hors Miri).
 `scripts/essai-porte.sh` met la porte à l'épreuve à chaque passage : faux
 `cargo`, faux banc de fuzzing, dépôts factices dont une crate locale
@@ -286,7 +310,7 @@ et le contrôle « aucun C » (28 mutants) et exige que l'essai voie chacun.
 
 - [Conception](docs/design/conception.md) : interface et fonctionnalités,
   invariants, modèle de menace, effacement, cible sans `std`, vecteurs et
-  provenance (Wycheproof et son seul écart), audit, décisions.
+  provenance (Wycheproof et ses écarts), audit, décisions.
 - [Feuille de route par client](docs/design/feuille-de-route.md), et ses
   questions ouvertes.
 - [Dépendances](docs/dependencies.md) : versions, licences, état d'audit.

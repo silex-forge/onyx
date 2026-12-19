@@ -184,6 +184,7 @@ fn secret_efface_sur_toute_sa_capacite() {
     not(any(
         feature = "kdf",
         feature = "aead",
+        feature = "legacy",
         feature = "password",
         feature = "random"
     )),
@@ -292,6 +293,10 @@ mod pile {
             ("argon2", depth(argon::raw)),
             #[cfg(feature = "sign")]
             ("ed25519-dalek", depth(sign::raw_sign)),
+            #[cfg(feature = "legacy")]
+            ("pbkdf2", depth(legacy::raw_pbkdf2)),
+            #[cfg(feature = "legacy")]
+            ("aes-kw", depth(legacy::raw_unwrap)),
         ];
         eprintln!(
             "profondeur de pile des crates nues : {depths:?} ; zone réécrite : {}",
@@ -328,6 +333,7 @@ mod pile {
         not(any(
             feature = "kdf",
             feature = "aead",
+            feature = "legacy",
             feature = "password",
             feature = "sign"
         )),
@@ -386,6 +392,98 @@ mod pile {
             core::array::from_fn(|i| leaky_byte(call, i)),
             core::array::from_fn(|i| leaky_byte(call, 16 + i)),
         ]
+    }
+
+    #[cfg(feature = "legacy")]
+    mod legacy {
+        use super::{black_box, first16, measure};
+        use aes_kw::KwAes128;
+        use hmac::{Hmac, KeyInit};
+        use onyx_crypto::Key16;
+        use onyx_crypto::legacy::{self, Protocol};
+        use sha1::Sha1;
+
+        const PASS: &[u8] = b"PHRASE-SECRETE-DE-TEST-0123456789";
+        const SSID: &[u8] = b"ssid de test";
+        const KEK: [u8; 16] = *b"KEK-DE-TEST-0123";
+        const KEY: [u8; 32] = *b"CLE-ENVELOPPEE-DE-TEST-012345678";
+
+        /// PBKDF2 par la crate nue, sans balayage de la pile.
+        #[inline(never)]
+        pub(super) fn raw_pbkdf2() {
+            let mut out = [0u8; 32];
+            pbkdf2::pbkdf2::<Hmac<Sha1>>(PASS, SSID, 64, &mut out).unwrap();
+            black_box(&mut out);
+        }
+
+        fn wrapped() -> Vec<u8> {
+            let mut out = [0u8; 40];
+            KwAes128::new(&KEK.into()).wrap_key(&KEY, &mut out).unwrap();
+            out.to_vec()
+        }
+
+        /// AES key unwrap par la crate nue, sans balayage de la pile.
+        #[inline(never)]
+        pub(super) fn raw_unwrap() {
+            let mut out = [0u8; 32];
+            KwAes128::new(&KEK.into())
+                .unwrap_key(&wrapped(), &mut out)
+                .unwrap();
+            black_box(&mut out);
+        }
+
+        #[inline(never)]
+        fn ours_pbkdf2() {
+            let psk = legacy::pbkdf2_hmac_sha1(Protocol::Wpa2, PASS, SSID, 64).unwrap();
+            black_box(psk.expose());
+        }
+
+        #[inline(never)]
+        fn ours_unwrap() {
+            let kek = Key16::from_bytes(KEK);
+            let key = legacy::aes128_unwrap(Protocol::Wpa2, &kek, &wrapped()).unwrap();
+            black_box(key.expose());
+        }
+
+        /// Clé de HMAC complétée et masquée (`clé ⊕ ipad`, puis `⊕ opad`) :
+        /// ce que l'état de HMAC garde de la phrase secrète.
+        fn padded(pad: u8) -> [u8; 16] {
+            core::array::from_fn(|i| PASS.get(i).copied().unwrap_or(0) ^ pad)
+        }
+
+        /// Ni la PSK, ni la phrase secrète, ni sa clé HMAC masquée ne
+        /// restent dans la pile après `pbkdf2_hmac_sha1`.
+        #[test]
+        fn pbkdf2() {
+            let mut psk = [0u8; 32];
+            pbkdf2::pbkdf2::<Hmac<Sha1>>(PASS, SSID, 64, &mut psk).unwrap();
+            let needles = [
+                first16(&psk),
+                first16(&psk[16..]),
+                first16(PASS),
+                padded(0x36),
+                padded(0x5c),
+            ];
+            let witness = measure(raw_pbkdf2, &needles);
+            let found = measure(ours_pbkdf2, &needles);
+            eprintln!("pbkdf2 — crate nue : {witness:?} ; Onyx : {found:?}");
+            assert_eq!(found, [0; 5], "secrets restés dans la pile");
+        }
+
+        /// Ni la clé désenveloppée ni la clé de chiffrement de clé ne
+        /// restent dans la pile après `aes128_unwrap`.
+        #[test]
+        fn aes_unwrap() {
+            let needles = [first16(&KEY), first16(&KEY[16..]), KEK];
+            let witness = measure(raw_unwrap, &needles);
+            let found = measure(ours_unwrap, &needles);
+            eprintln!("aes-kw — crate nue : {witness:?} ; Onyx : {found:?}");
+            assert!(
+                witness.iter().sum::<usize>() > 0,
+                "la mesure ne voit plus les copies de la crate nue"
+            );
+            assert_eq!(found, [0; 3], "secrets restés dans la pile");
+        }
     }
 
     #[cfg(feature = "kdf")]

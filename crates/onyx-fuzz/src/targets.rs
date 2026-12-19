@@ -11,6 +11,9 @@
 //! - une clé publique n'est acceptée que si elle est canonique, d'ordre
 //!   premier, selon un prédicat écrit autrement ;
 //! - SHA-256 en flux ne dépend pas du découpage ;
+//! - une clé enveloppée (AES key wrap) n'est rendue que si l'enveloppe et
+//!   la clé de chiffrement de clé sont restées identiques, et elle est
+//!   alors exacte ;
 //! - aucun cas ne panique.
 
 use curve25519_dalek::constants::{ED25519_BASEPOINT_POINT, EIGHT_TORSION};
@@ -18,10 +21,11 @@ use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
 use curve25519_dalek::scalar::Scalar;
 use curve25519_dalek::traits::IsIdentity;
 use hkdf::Hkdf;
+use onyx_crypto::legacy::{self, Protocol};
 use onyx_crypto::sign::{self, PublicKey, Signature, SigningKey};
 use onyx_crypto::{
-    CryptoError, Domain, EntropySource, Generator, KdfParams, Key32, RandomError, aead, digest,
-    hkdf_sha512,
+    CryptoError, Domain, EntropySource, Generator, KdfParams, Key16, Key32, RandomError, aead,
+    digest, hkdf_sha512,
     kdf::{MAX_CONTEXT_PARTS, MAX_IKM_PARTS},
 };
 use sha2::{Digest as _, Sha512};
@@ -50,6 +54,7 @@ pub const TARGETS: &[(&str, Target)] = &[
     ("ed25519_verify", ed25519_verify),
     ("ed25519_key", ed25519_key),
     ("sha256_stream", sha256_stream),
+    ("legacy_keywrap", legacy_keywrap),
 ];
 
 /// Source d'entropie du banc : des octets de la graine du cas (vecteurs de
@@ -532,6 +537,60 @@ fn sha256_stream(rng: &mut Rng) -> Result<Verdict, String> {
         Ok(Verdict::Accepted)
     } else {
         Err(format!("empreinte en flux différente ({len} octets)"))
+    }
+}
+
+/// AES key wrap (RFC 3394) : `unwrap(wrap(k)) = k` ; une enveloppe mutée,
+/// ou ouverte sous une autre clé, est refusée — par sa taille (`Length`)
+/// si elle n'est plus un multiple de 8 octets d'au moins 24, sinon par le
+/// contrôle d'intégrité (`Authentication`).
+fn legacy_keywrap(rng: &mut Rng) -> Result<Verdict, String> {
+    let mut kek_bytes = [0u8; 16];
+    rng.fill(&mut kek_bytes);
+    let kek = Key16::from_bytes(kek_bytes);
+    let len = if rng.one_in(8) {
+        rng.index(40)
+    } else {
+        8usize.saturating_mul(rng.index(6).saturating_add(2))
+    };
+    let key = rng.bytes(len);
+    let wrapped = match legacy::aes128_wrap(Protocol::Wpa2, &kek, &key) {
+        Ok(w) => w,
+        Err(CryptoError::Length) if len < 16 || len % 8 != 0 => {
+            return Ok(Verdict::Refused("Length".into()));
+        }
+        Err(e) => return Err(format!("wrap de {len} octets refusé : {e:?}")),
+    };
+    let mut hostile = wrapped.clone();
+    let mut other = kek_bytes;
+    match rng.index(3) {
+        0 => {}
+        1 => mutate(rng, &mut hostile),
+        _ => {
+            if let Some(byte) = other.get_mut(rng.index(16)) {
+                *byte ^= 1u8.rotate_left(u32::from(rng.byte()));
+            }
+        }
+    }
+    let changed = hostile != wrapped || other != kek_bytes;
+    let opened = legacy::aes128_unwrap(Protocol::Wpa2, &Key16::from_bytes(other), &hostile);
+    match (changed, opened) {
+        (false, Ok(plain)) if plain.expose() == key.as_slice() => Ok(Verdict::Accepted),
+        (false, other) => Err(format!("enveloppe intacte mal rendue : {other:?}")),
+        (true, Ok(_)) => Err("enveloppe ou clé modifiée, et pourtant ouverte".into()),
+        (true, Err(e)) => {
+            let sized = hostile.len() >= 24 && hostile.len() % 8 == 0;
+            let expected = if sized {
+                CryptoError::Authentication
+            } else {
+                CryptoError::Length
+            };
+            if e == expected {
+                Ok(Verdict::Refused(format!("{e:?}")))
+            } else {
+                Err(format!("refus {e:?}, attendu {expected:?}"))
+            }
+        }
     }
 }
 

@@ -4,6 +4,65 @@
 > de HKDF est encadré et **toutes les clés dérivées par `hkdf_sha512`
 > changent** (comme en 0.4.0). Voir l'entrée 0.11.0.
 
+## 0.14.0 — 2026-12-19 · « Les primitives anciennes, nommées par leur protocole »
+
+Tourmaline (WPA2-Personnel) avait écrit en proposition, dans son dépôt
+(`onyx-ajouts`), les primitives qui manquaient à Onyx pour le Wi-Fi. Elles
+entrent dans Onyx, à sa façon (conception N11). Aucune interface existante
+ne change, aucun octet dérivé non plus.
+
+- **Nouvelle famille `legacy`** (module `legacy`), **seulement pour les
+  protocoles anciens qui imposent ces primitives** : SHA-1 (FIPS 180-4),
+  HMAC-SHA1 (RFC 2104) et sa vérification d'une étiquette tronquée à
+  gauche, de 10 à 20 octets, à temps constant, PBKDF2-HMAC-SHA1 (RFC 8018),
+  AES-128 et AES-256 key wrap (RFC 3394). Crates RustCrypto épinglées :
+  `sha1` =0.11.0, `hmac` =0.13.0 (celle que `hkdf` tirait déjà), `pbkdf2`
+  =0.13.0, `aes` =0.9.4, `aes-kw` =0.3.1.
+- **Chaque appel nomme son protocole** : toute fonction de `legacy` exige un
+  `legacy::Protocol`, dont la seule variante est `Wpa2` ; un protocole de
+  plus est une décision d'Onyx. SHA-1 n'est plus résistant aux collisions,
+  rien ne doit le prendre pour une empreinte ordinaire.
+- **Les sorties secrètes ont un type** : la PSK sort en `Key32`, la clé
+  désenveloppée en `SecretBytes`, la clé de chiffrement de clé est une
+  `Key16` (nouveau type du socle : sur le tas, effacée, ni `Clone` ni
+  `Copy`, `Debug` muet) ou une `Key32`. Refusés : étiquette tronquée hors de
+  10 à 20 octets (`Authentication`), clé à envelopper qui n'est pas un
+  multiple de 8 octets d'au moins 16 (`Length`), PBKDF2 sans phrase secrète
+  (`EmptyPassphrase`) ou à zéro tour (`KdfParams`, dont le message devient
+  « paramètres de dérivation hors bornes »). Contrôle d'intégrité faux au
+  désenveloppement : `Authentication`.
+- **Cible sans SSE2** : `legacy` exige les moteurs logiciels d'`aes`
+  (« fixslice », sans table, à temps constant) et de `sha1`
+  (`--cfg aes_backend="soft"`, `--cfg sha1_backend="soft"`) ; sans eux, la
+  construction s'arrête avec la marche à suivre. Ces crates choisiraient à
+  l'exécution les instructions du processeur, sur des registres vectoriels
+  que la cible ne sauve pas. La garde de `check.sh` le vérifie pour
+  `x86_64-unknown-none` et `x86_64-unknown-uefi`.
+- **Vecteurs** : FIPS 180-4 (dont le million de « a »), RFC 2202 (cas 1, 2,
+  3, 6, 7), RFC 6070, IEEE 802.11-2020 annexe J.4.2 (deux PSK, recoupées
+  par OpenSSL), RFC 3394 § 4.1 et § 4.6 (`tests/ancien.rs`) ; Wycheproof,
+  même révision : HMAC-SHA1 (170), PBKDF2-HMAC-SHA1 (64, par une primitive
+  nue de test, dont 16 777 216 tours), AES key wrap (165 : 24 acceptés, 86
+  refusés, 55 inexprimables, groupes AES-192). **Second écart voulu avec
+  Wycheproof** : envelopper une clé de 8 octets (« acceptable ») est
+  refusé, la RFC 3394 exigeant n ≥ 2.
+- **Effacement** : PBKDF2, HMAC-SHA1 et les deux sens de l'AES key wrap
+  passent par `scrubbed` ; `tests/effacement.rs` mesure la pile morte après
+  `pbkdf2_hmac_sha1` (ni la PSK, ni la phrase secrète, ni sa clé HMAC
+  masquée) et après `aes128_unwrap` (ni la clé désenveloppée, ni la clé de
+  chiffrement de clé), avec témoins des crates nues ; `pbkdf2` et `aes-kw`
+  entrent dans la mesure de profondeur de pile (4 552 et 7 528 octets en
+  profil de test, sous la moitié des 48 Kio réécrits).
+- **Porte** : septième famille, donc 128 combinaisons sous clippy (le
+  nombre se calcule désormais depuis la liste des familles) ; combinaisons
+  `legacy` seule (Tourmaline) et toutes ; garde de la cible sans SSE2 ;
+  huit mutants de plus (tous tués) ; cible de fuzzing `legacy_keywrap`
+  (enveloppe mutée ou clé changée : refusée, par sa taille ou son
+  intégrité) ; deux tests de plus ignorés sous Miri, justifiés (le million
+  de « a » de SHA-1, la PSK de WPA2 à 4 096 tours), et PBKDF2 borné à 64
+  tours sous Miri (RFC 6070 à 1 et 2 tours, Wycheproof), tous joués hors
+  Miri.
+
 ## 0.13.0 — 2026-12-12 · « La porte à l'épreuve »
 
 Seconde relecture adverse, constats importants **N-B** et **N-C**, **M-7**
