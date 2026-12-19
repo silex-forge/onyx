@@ -46,6 +46,20 @@ fn cases(doc: &Value) -> Vec<(&Value, &Value)> {
         .collect()
 }
 
+/// Comme `cases`, et encore un sur `extra` sous Miri : pour les vecteurs
+/// les plus lents sous l'interpréteur (courbes, RSA, AEAD), que la CI, plus
+/// lente, doit juger bien en deçà du plafond de 600 s par test. Hors Miri,
+/// tous.
+#[cfg(any(feature = "sign", feature = "aead", feature = "tls"))]
+fn cases_thinned(doc: &Value, extra: usize) -> Vec<(&Value, &Value)> {
+    let all = cases(doc);
+    if cfg!(miri) {
+        all.into_iter().step_by(extra).collect()
+    } else {
+        all
+    }
+}
+
 /// Bilan d'un fichier : combien de vecteurs acceptés, refusés, et refusés
 /// par le type (inexprimables).
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -57,9 +71,12 @@ struct Tally {
 
 #[cfg(feature = "sign")]
 mod ed25519 {
-    use super::{STRIDE, Tally, cases, hex, load};
+    use super::{STRIDE, Tally, cases_thinned, hex, load};
     use crate::CryptoError;
     use crate::sign::{self, PublicKey, Signature};
+
+    /// Sous Miri, un groupe de clés sur `STRIDE × MIRI_KEY_EXTRA`.
+    const MIRI_KEY_EXTRA: usize = if cfg!(miri) { 3 } else { 1 };
 
     const FILE: &str = include_str!("../../../../tests/vecteurs/wycheproof/ed25519_test.json");
 
@@ -74,7 +91,7 @@ mod ed25519 {
     fn every_vector_judged() {
         let doc = load(FILE, "EDDSA", "eddsa_verify_schema_v1.json");
         let mut tally = Tally::default();
-        for (group, test) in cases(&doc) {
+        for (group, test) in cases_thinned(&doc, 6) {
             let id = test.get("tcId").u64();
             let flags = test.get("flags").strings();
             let pk = hex(group.get("publicKey").get("pk").str());
@@ -122,11 +139,16 @@ mod ed25519 {
     }
 
     /// Onyx refuse exactement les clés des vecteurs « acceptables » : les
-    /// 111 groupes, clé par clé (un sur `STRIDE` sous Miri).
+    /// 111 groupes, clé par clé (un sur `STRIDE × 3` sous Miri).
     #[test]
     fn keys_refused_only_for_small_order_or_torsion() {
         let doc = load(FILE, "EDDSA", "eddsa_verify_schema_v1.json");
-        for group in doc.get("testGroups").array().iter().step_by(STRIDE) {
+        for group in doc
+            .get("testGroups")
+            .array()
+            .iter()
+            .step_by(STRIDE * MIRI_KEY_EXTRA)
+        {
             let pk = hex(group.get("publicKey").get("pk").str());
             let tests = group.get("tests").array();
             let flagged = tests.iter().any(|t| {
@@ -146,7 +168,7 @@ mod ed25519 {
 
 #[cfg(feature = "aead")]
 mod xchacha20poly1305 {
-    use super::{Tally, cases, hex, load};
+    use super::{Tally, cases_thinned, hex, load};
     use crate::{CryptoError, Key32, aead};
 
     const FILE: &str =
@@ -160,7 +182,7 @@ mod xchacha20poly1305 {
     fn every_vector_judged() {
         let doc = load(FILE, "XCHACHA20-POLY1305", "aead_test_schema_v1.json");
         let mut tally = Tally::default();
-        for (group, test) in cases(&doc) {
+        for (group, test) in cases_thinned(&doc, 3) {
             let id = test.get("tcId").u64();
             assert_eq!(group.get("keySize").u64(), 256);
             assert_eq!(group.get("tagSize").u64(), 128);
@@ -447,7 +469,7 @@ mod legacy {
 #[cfg(feature = "tls")]
 mod tls {
     use super::super::prelude::*;
-    use super::{Tally, cases, hex, load};
+    use super::{Tally, cases, cases_thinned, hex, load};
     use crate::CryptoError;
     use crate::tls::hash::{HashAlgorithm, HmacKey, hkdf_for_vectors};
     use crate::tls::kx::X25519Secret;
@@ -483,7 +505,7 @@ mod tls {
     fn judge_aead(text: &str, algorithm: &str, pick: fn(usize) -> Option<AeadAlgorithm>) -> Tally {
         let doc = load(text, algorithm, "aead_test_schema_v1.json");
         let mut tally = Tally::default();
-        for (group, test) in cases(&doc) {
+        for (group, test) in cases_thinned(&doc, 6) {
             let id = test.get("tcId").u64();
             assert_eq!(group.get("tagSize").u64(), 128);
             let key = hex(test.get("key").str());
@@ -562,7 +584,7 @@ mod tls {
     fn x25519_every_vector_judged() {
         let doc = load(file!("x25519"), "XDH", "xdh_comp_schema_v1.json");
         let mut tally = Tally::default();
-        for (group, test) in cases(&doc) {
+        for (group, test) in cases_thinned(&doc, 10) {
             assert_eq!(group.get("curve").str(), "curve25519");
             let id = test.get("tcId").u64();
             let private: [u8; 32] = hex(test.get("private").str()).try_into().unwrap();
@@ -693,7 +715,7 @@ mod tls {
         let doc = load(text, algorithm, schema);
         let mut tally = Tally::default();
         let mut acceptable = 0;
-        for (group, test) in cases(&doc) {
+        for (group, test) in cases_thinned(&doc, 6) {
             let id = test.get("tcId").u64();
             let got = verify_signature(
                 scheme,
@@ -819,7 +841,13 @@ mod tls {
                 SignatureScheme::RsaPssSha512,
                 (132, 47),
             ),
-        ] {
+        ]
+        .into_iter()
+        // Sous Miri, le premier fichier seulement (RSA de 2 048 bits) : les
+        // deux autres, plus longs à lire et à vérifier, dépasseraient le
+        // plafond de la CI. Tous hors Miri.
+        .take(if cfg!(miri) { 1 } else { 3 })
+        {
             let (tally, acceptable) = judge_signatures(text, "RSASSA-PSS", SCHEMA, scheme, rsa_key);
             if !cfg!(miri) {
                 assert_eq!(

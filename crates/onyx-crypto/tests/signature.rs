@@ -133,7 +133,10 @@ fn regression_n9_identity_r_made_by_the_key_holder_is_refused() {
     use ed25519_dalek::Verifier as _;
     use sha2::{Digest as _, Sha512};
     let message = b"message de test";
-    for (n, vector) in RFC8032.iter().enumerate() {
+    // Sous Miri, la première clé de la RFC seulement (plafond de la CI) ;
+    // les trois hors Miri.
+    let keys = if cfg!(miri) { 1 } else { RFC8032.len() };
+    for (n, vector) in RFC8032.iter().enumerate().take(keys) {
         let seed: [u8; 32] = unhex(vector.0);
         let public = rfc_key(n).public_key();
         let signed = sign::signed_message(&D, message);
@@ -259,7 +262,14 @@ fn off_curve_key_is_refused() {
 
 #[test]
 fn honest_keys_from_any_scalar_are_accepted() {
-    for s in [1u64, 2, 8, 9, 0xdead_beef] {
+    // Sous Miri, deux scalaires (un multiple du cofacteur, un grand) ; les
+    // cinq hors Miri.
+    let scalars: &[u64] = if cfg!(miri) {
+        &[8, 0xdead_beef]
+    } else {
+        &[1, 2, 8, 9, 0xdead_beef]
+    };
+    for &s in scalars {
         let point = ED25519_BASEPOINT_POINT * Scalar::from(s);
         let bytes = point.compress().to_bytes();
         let key = PublicKey::from_ed25519(&bytes).unwrap();

@@ -100,7 +100,14 @@ fn hmac_sha1_verify_checks_every_byte_of_a_truncated_tag() {
     let key: &[u8] = b"Jefe";
     let parts: [&[u8]; 1] = [b"what do ya want for nothing?"];
     let tag = legacy::hmac_sha1(P, key, &parts);
-    for len in legacy::MIN_TRUNCATED_TAG..=legacy::SHA1_LEN {
+    // Sous Miri, les deux longueurs extrêmes seulement (10 et 20 octets),
+    // chaque octet compris ; toutes hors Miri.
+    let lengths: Vec<usize> = if cfg!(miri) {
+        vec![legacy::MIN_TRUNCATED_TAG, legacy::SHA1_LEN]
+    } else {
+        (legacy::MIN_TRUNCATED_TAG..=legacy::SHA1_LEN).collect()
+    };
+    for len in lengths {
         legacy::hmac_sha1_verify(P, key, &parts, &tag[..len]).unwrap();
         for i in 0..len {
             let mut wrong = tag;
@@ -242,11 +249,17 @@ fn aes_key_wrap_rfc_3394() {
     );
 }
 
+/// Pas des bits modifiés sous Miri.
+const MIRI_BIT_STRIDE: usize = if cfg!(miri) { 13 } else { 1 };
+
 #[test]
 fn aes_key_unwrap_refuses_any_modified_bit() {
     let kek = key16("000102030405060708090A0B0C0D0E0F");
     let wrapped = legacy::aes128_wrap(P, &kek, &[7; 32]).unwrap();
-    for i in 0..wrapped.len() * 8 {
+    // Sous Miri, un bit sur `MIRI_BIT_STRIDE` (13, premier avec 8 : chaque
+    // position dans l'octet est touchée, dans 25 octets sur 40), pour rester
+    // loin du plafond de 600 s de la CI ; tous les 320 hors Miri.
+    for i in (0..wrapped.len() * 8).step_by(MIRI_BIT_STRIDE) {
         let mut bad = wrapped.clone();
         bad[i / 8] ^= 1 << (i % 8);
         assert_eq!(

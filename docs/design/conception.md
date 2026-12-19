@@ -393,7 +393,10 @@ n'exigent rien ; `legacy` exige les moteurs logiciels d'`aes` et de `sha1`
 (0.15.0), `curve25519-dalek` étant déjà exigé par `sign`, que `tls`
 active. *Limite* : `sha2` choisit lui aussi à l'exécution les instructions
 SHA du processeur ; aucune famille n'exige encore `sha2_backend="soft"`
-(écart antérieur à 0.15.0, à corriger). `check.sh` vérifie chaque face : `random`, `aead` et `sign`
+(écart antérieur à 0.15.0, à corriger). Remarque de Tourmaline : cette
+option est nécessaire sur la cible nue, et elle supprime la détection de
+SHA-NI à l'exécution (SHA-2 en logiciel seulement, plus lent, partout où
+elle est posée). `check.sh` vérifie chaque face : `random`, `aead` et `sign`
 refusées sans leurs options (et avec les seules options d'une autre), par
 `cargo check`, qui n'appelle pas LLVM et ne déclenche donc pas le
 plantage ; `random`, `aead` et `sign` construites (`cargo build`, par LLVM)

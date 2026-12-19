@@ -535,7 +535,7 @@ fn every_length_is_filled_and_too_long_is_refused() {
     // Sous Miri, chaque bloc de ChaCha20 est interprété : longueurs réduites
     // (le refus au-delà de `MAX_DRAW` y est joué quand même).
     let (small, large) = if cfg!(miri) {
-        (40, [100, 130])
+        (20, [100, 130])
     } else {
         (200, [4096, MAX_DRAW])
     };

@@ -79,6 +79,34 @@ pub fn parse(text: &str) -> Value {
     v
 }
 
+/// Longueur du texte de chaîne sans guillemet, barre oblique inverse ni
+/// caractère de contrôle au début de `rest` ; panique s'il n'y a pas de fin.
+/// Huit octets à la fois (« SWAR ») : sous Miri, chaque itération est
+/// interprétée, et la lecture des fichiers de Wycheproof dominait.
+fn plain_run(rest: &[u8]) -> usize {
+    const ONES: u64 = u64::from_le_bytes([0x01; 8]);
+    const HIGHS: u64 = u64::from_le_bytes([0x80; 8]);
+    // Octet nul dans `v` : bit haut posé (faux positifs seulement au-dessus
+    // d'un vrai zéro, que la lecture octet par octet tranche ensuite).
+    let zero = |v: u64| v.wrapping_sub(ONES) & !v & HIGHS;
+    let mut start = 0;
+    for chunk in rest.chunks_exact(8) {
+        let v = u64::from_le_bytes(chunk.try_into().unwrap());
+        let special = zero(v ^ (ONES * u64::from(b'"')))
+            | zero(v ^ (ONES * u64::from(b'\\')))
+            | (v.wrapping_sub(ONES * 0x20) & !v & HIGHS);
+        if special != 0 {
+            break;
+        }
+        start += 8;
+    }
+    start
+        + rest[start..]
+            .iter()
+            .position(|&c| c == b'"' || c == b'\\' || c < 0x20)
+            .expect("fin inattendue du JSON")
+}
+
 struct Parser<'a> {
     s: &'a [u8],
     i: usize,
@@ -198,6 +226,13 @@ impl Parser<'_> {
         assert_eq!(self.next(), b'"', "chaîne attendue");
         let mut out = Vec::new();
         loop {
+            // Le texte sans échappement est copié d'un bloc : octet par
+            // octet, la lecture de Wycheproof (des centaines de Kio de
+            // chaînes hexadécimales) dominait la durée des tests sous Miri.
+            let rest = self.s.get(self.i..).unwrap_or_default();
+            let run = plain_run(rest);
+            out.extend_from_slice(&rest[..run]);
+            self.i += run;
             match self.next() {
                 b'"' => return String::from_utf8(out).expect("chaîne non UTF-8"),
                 b'\\' => {
@@ -227,10 +262,27 @@ impl Parser<'_> {
                     let mut buf = [0u8; 4];
                     out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
                 }
-                c if c < 0x20 => panic!("caractère de contrôle dans une chaîne"),
-                c => out.push(c),
+                _ => panic!("caractère de contrôle dans une chaîne"),
             }
         }
+    }
+}
+
+#[test]
+fn plain_run_stops_at_the_first_special_byte_anywhere() {
+    for len in 0..40 {
+        for special in [b'"', b'\\', 0x00, 0x1f] {
+            let mut text = vec![b'a'; len];
+            text.push(special);
+            text.extend_from_slice(b"zz\"");
+            assert_eq!(plain_run(&text), len, "longueur {len}, octet {special:#x}");
+        }
+        // Octets voisins des spéciaux, et au-dessus de 0x7f : pas spéciaux.
+        let mut text: Vec<u8> = (0..len)
+            .map(|i| [b'!', b'#', b']', 0x20, 0xff][i % 5])
+            .collect();
+        text.push(b'"');
+        assert_eq!(plain_run(&text), len);
     }
 }
 

@@ -6,7 +6,9 @@ système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
 ses projets portent des noms de pierres et vivent sous
 [`silex-forge`](https://github.com/silex-forge).
 
-**État : 0.16.0 — `onyx-rustls`, nouvelle crate du dépôt, branche `rustls`
+**État : 0.16.1 — tests allégés sous Miri seulement, pour tenir loin du
+plafond de 600 s de la CI, et limite de `sha2` sur la cible nue écrite
+(`sha2_backend="soft"`). 0.16.0 : `onyx-rustls`, nouvelle crate du dépôt, branche `rustls`
 0.23 (TLS 1.3 seulement) sur les seules primitives d'Onyx : trois suites,
 X25519, vérification des signatures des certificats (chemins par
 `rustls-webpki`), aléa du générateur d'Onyx, aucune clé privée ; une
@@ -251,7 +253,7 @@ Ce qui compense, sans remplacer un audit :
   séparation de domaine à la dérivation, pas le type, qui sépare les
   usages.
 
-## Ce qu'il y a dedans (0.16.0)
+## Ce qu'il y a dedans (0.16.1)
 
 Chaque famille est une fonctionnalité Cargo ; **aucune n'est active par
 défaut**.
@@ -340,6 +342,9 @@ rustflags = [
     "--cfg", 'sha1_backend="soft"',
     # tls : aussi chacha20, poly1305, curve25519-dalek et aes ci-dessus
     "--cfg", 'polyval_backend="soft"',
+    # hash, kdf, password, sign, tls : SHA-2 logiciel, sans SHA-NI (limite
+    # ci-dessous, non exigée par la garde)
+    "--cfg", 'sha2_backend="soft"',
 ]
 ```
 
@@ -370,9 +375,13 @@ sans retenue du processeur, qui emploient des registres vectoriels que ces
 cibles ne sauvent pas. Les moteurs logiciels d'AES (« fixslice ») et de
 POLYVAL (multiplication « ctmul ») sont à temps constant et sans table.
 *Limite* : `sha2` choisit de même à l'exécution les instructions SHA du
-processeur, et aucune famille n'exige encore son moteur logiciel
-(`sha2_backend="soft"`) : écart antérieur à 0.15.0, noté pour une version
-suivante.
+processeur (SHA-NI), qui emploient ces mêmes registres, et aucune famille
+n'exige encore son moteur logiciel : écart antérieur à 0.15.0, que la
+garde ne voit pas. Comme Tourmaline l'a relevé, **`sha2_backend="soft"` est
+nécessaire sur la cible nue** pour toute famille qui hache (`hash`, `kdf`,
+`password`, `sign`, `tls`) ; cette option **supprime la détection de
+SHA-NI à l'exécution** : SHA-256 et SHA-512 y sont calculés en logiciel,
+plus lentement, quel que soit le processeur.
 
 ## Vérifier
 

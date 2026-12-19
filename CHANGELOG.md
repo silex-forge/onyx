@@ -4,6 +4,51 @@
 > de HKDF est encadré et **toutes les clés dérivées par `hkdf_sha512`
 > changent** (comme en 0.4.0). Voir l'entrée 0.11.0.
 
+## 0.16.1 — 2026-12-19 · « Miri tient dans le plafond de la CI »
+
+- **CI rouge sur 0.16.0** : le job Miri (4 tests à la fois, 600 s au plus
+  chacun) dépassait le plafond sur
+  `ancien::aes_key_unwrap_refuses_any_modified_bit`. Reproduit sur une
+  machine chargée (4 tests Miri à la fois sur 4 cœurs, une boucle de tests
+  en release à côté) : ce test, et RSA-PSS, X25519 et XChaCha20-Poly1305
+  de Wycheproof, y dépassaient aussi 600 s ; dix autres passaient 250 s.
+- **Allégés sous `cfg(miri)` seulement**, chaque test vérifiant la même
+  propriété, en entier hors Miri :
+  - AES key unwrap : un bit modifié sur 13 (premier avec 8 : chaque
+    position dans l'octet), au lieu des 320 ;
+  - HMAC-SHA1 tronquée : les longueurs extrêmes (10 et 20 octets), chaque
+    octet compris ;
+  - XChaCha20-Poly1305 (vecteur de la draft) : un octet modifié sur 5 du
+    chiffré, de l'AAD et du nonce, premier et dernier compris ;
+  - Ed25519 : clé de la RFC 8032 et témoin laxiste (N9) sur la première
+    clé, clés honnêtes de deux scalaires (8 et un grand) ;
+  - générateur : longueurs 1 à 19, 100 et 130, refus au-delà de `MAX_DRAW`
+    gardé ;
+  - Wycheproof : un vecteur sur 25 × 6 pour Ed25519, AES-GCM,
+    ChaCha20-Poly1305 et les signatures, × 10 pour X25519, × 3 pour
+    XChaCha20-Poly1305, un groupe de clés Ed25519 sur 75, et le seul
+    fichier RSA-PSS de 2 048 bits (`cases_thinned`).
+- **Lecteur JSON des vecteurs** : sa lecture des chaînes, octet par octet,
+  dominait les tests de Wycheproof sous Miri (une centaine de secondes pour
+  un fichier de 250 Kio, quel que soit le nombre de vecteurs joués) ; le
+  texte sans échappement est désormais repéré huit octets à la fois et
+  copié d'un bloc (`plain_run`, essai de chaque position et de chaque
+  octet spécial).
+- **Mesure après correction**, comme la CI (`check.sh --miri-only
+  onyx-crypto`, 4 tests à la fois, 600 s au plus, sur les 4 cœurs plafonnés
+  de la machine de développement) : 121 tests verts et 6 ignorés justifiés
+  sur 127, en 20 minutes ; sur deux passes, le plus lent entre 198 et
+  227 s (XChaCha20-Poly1305 puis X25519 de Wycheproof), aucun au-delà de
+  230 s (`ancien::aes_key_unwrap…` sous 80 s). Avec en plus une boucle de tests en release sur les mêmes cœurs
+  (mesure faite avant la nouvelle lecture JSON), les tests de Wycheproof
+  atteignaient 400 à 530 s : la marge vaut pour la CI, pas pour une
+  machine doublement chargée.
+- **Limite écrite** (remarque de Tourmaline) : `sha2_backend="soft"` est
+  nécessaire sur la cible nue pour toute famille qui hache, et cette option
+  supprime la détection de SHA-NI à l'exécution (SHA-2 en logiciel
+  seulement) ; ajoutée à l'exemple de `.cargo/config.toml` du README et à
+  la conception (§7). La garde ne l'exige pas encore.
+
 ## 0.16.0 — 2026-12-19 · « onyx-rustls : TLS 1.3 par rustls, sur Onyx seulement »
 
 - **Nouvelle crate `onyx-rustls`** (`no_std` + `alloc`, `forbid(unsafe_code)`) :

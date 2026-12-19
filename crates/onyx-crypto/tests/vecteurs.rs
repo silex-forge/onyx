@@ -67,12 +67,22 @@ mod aead_vectors {
         assert_eq!(opened.expose(), hex(PLAIN).as_slice());
     }
 
+    /// Pas des octets modifiés sous Miri.
+    const MIRI_BYTE_STRIDE: usize = if cfg!(miri) { 5 } else { 1 };
+
     #[test]
     fn xchacha_refuses_any_changed_byte() {
         let nonce: [u8; 24] = hex(XNONCE).try_into().unwrap();
         let sealed = hex(XSEALED);
         let aad = hex(AAD);
-        for i in 0..sealed.len() {
+        // Sous Miri, un octet sur `MIRI_BYTE_STRIDE` du chiffré, de l'AAD et
+        // du nonce (premier et dernier compris) ; tous hors Miri.
+        let every = |len: usize| {
+            (0..len)
+                .step_by(MIRI_BYTE_STRIDE)
+                .chain(std::iter::once(len - 1))
+        };
+        for i in every(sealed.len()) {
             let mut bad = sealed.clone();
             bad[i] ^= 0x01;
             assert_eq!(
@@ -81,7 +91,7 @@ mod aead_vectors {
                 "octet {i} du chiffré"
             );
         }
-        for i in 0..aad.len() {
+        for i in every(aad.len()) {
             let mut bad = aad.clone();
             bad[i] ^= 0x80;
             assert_eq!(
@@ -89,7 +99,7 @@ mod aead_vectors {
                 Some(CryptoError::Authentication)
             );
         }
-        for i in 0..24 {
+        for i in every(24) {
             let mut bad = nonce;
             bad[i] ^= 0x02;
             assert_eq!(
