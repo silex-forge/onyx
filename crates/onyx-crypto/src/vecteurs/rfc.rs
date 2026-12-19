@@ -188,3 +188,105 @@ mod sign {
         );
     }
 }
+
+#[cfg(feature = "tls")]
+mod tls {
+    use super::super::hex;
+    use super::super::prelude::*;
+    use crate::CryptoError;
+    use crate::tls::kx::X25519Secret;
+
+    fn secret(s: &str) -> X25519Secret {
+        X25519Secret::from_bytes_for_vectors(hex(s).try_into().unwrap())
+    }
+
+    /// RFC 7748 §5.2, les deux vecteurs d'une multiplication.
+    #[test]
+    fn rfc7748_scalar_multiplication() {
+        for (scalar, u, out) in [
+            (
+                "a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4",
+                "e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c",
+                "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552",
+            ),
+            (
+                "4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d",
+                "e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493",
+                "95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957",
+            ),
+        ] {
+            let shared = secret(scalar).agree(&hex(u)).unwrap();
+            assert_eq!(shared.expose().as_slice(), hex(out));
+        }
+    }
+
+    /// RFC 7748 §6.1 : clés publiques d'Alice et de Bob, et leur secret
+    /// commun, calculé des deux côtés.
+    #[test]
+    fn rfc7748_diffie_hellman() {
+        let alice = "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a";
+        let bob = "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb";
+        let alice_public = hex("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
+        let bob_public = hex("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
+        let k = hex("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
+        assert_eq!(secret(alice).public_key().as_slice(), alice_public);
+        assert_eq!(secret(bob).public_key().as_slice(), bob_public);
+        assert_eq!(
+            secret(alice)
+                .agree(&bob_public)
+                .unwrap()
+                .expose()
+                .as_slice(),
+            k
+        );
+        assert_eq!(
+            secret(bob)
+                .agree(&alice_public)
+                .unwrap()
+                .expose()
+                .as_slice(),
+            k
+        );
+    }
+
+    /// RFC 8448 §3 : clés éphémères du client et du serveur, secret
+    /// (EC)DHE de la poignée de main.
+    #[test]
+    fn rfc8448_ecdhe() {
+        let client = "49af42ba7f7994852d713ef2784bcbcaa7911de26adc5642cb634540e7ea5005";
+        let server = "b1580eeadf6dd589b8ef4f2d5652578cc810e9980191ec8d058308cea216a21e";
+        let client_public = hex("99381de560e4bd43d23d8e435a7dbafeb3c06e51c13cae4d5413691e529aaf2c");
+        let server_public = hex("c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f");
+        let ikm = hex("8bd4054fb55b9d63fdfbacf9f04b9f0d35e6d63f537563efd46272900f89492d");
+        assert_eq!(secret(client).public_key().as_slice(), client_public);
+        assert_eq!(secret(server).public_key().as_slice(), server_public);
+        assert_eq!(
+            secret(client)
+                .agree(&server_public)
+                .unwrap()
+                .expose()
+                .as_slice(),
+            ikm
+        );
+        assert_eq!(
+            secret(server)
+                .agree(&client_public)
+                .unwrap()
+                .expose()
+                .as_slice(),
+            ikm
+        );
+    }
+
+    /// Clé publique de mauvaise longueur : `InvalidKey`, sans calcul.
+    #[test]
+    fn peer_key_of_wrong_length_refused() {
+        let s = "49af42ba7f7994852d713ef2784bcbcaa7911de26adc5642cb634540e7ea5005";
+        for len in [0, 31, 33, 64] {
+            assert_eq!(
+                secret(s).agree(&vec![9u8; len]).err(),
+                Some(CryptoError::InvalidKey)
+            );
+        }
+    }
+}

@@ -6,9 +6,14 @@ système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
 ses projets portent des noms de pierres et vivent sous
 [`silex-forge`](https://github.com/silex-forge).
 
-**État : 0.14.0 — les primitives anciennes que WPA2 impose (SHA-1,
-HMAC-SHA1, PBKDF2-HMAC-SHA1, AES key wrap) entrent dans Onyx, sous la
-fonctionnalité `legacy`, pour le Wi-Fi de Tourmaline. La seconde relecture
+**État : 0.15.0 — les primitives de TLS 1.3 entrent dans Onyx, sous la
+fonctionnalité `tls` : X25519, AES-128-GCM, AES-256-GCM et
+ChaCha20-Poly1305 à nonce dérivé du numéro d'enregistrement, SHA-256,
+SHA-384, HMAC et HKDF, et la seule vérification des signatures des
+certificats (ECDSA P-256 et P-384, Ed25519, RSA PKCS#1 v1.5 et RSA-PSS de
+2 048 à 8 192 bits). 0.14.0 y a mis les primitives anciennes que WPA2
+impose (SHA-1, HMAC-SHA1, PBKDF2-HMAC-SHA1, AES key wrap), sous `legacy`,
+pour le Wi-Fi de Tourmaline. La seconde relecture
 adverse a été corrigée de 0.8.0 à 0.13.0 : générateur déterministe interne (0.8.0), paramètres d'Argon2id
 bornés par construction (0.9.0), vérification stricte des signatures prouvée
 (0.10.0), sel de HKDF encadré, ce qui **change tous les octets dérivés**
@@ -31,23 +36,36 @@ version employée.** Les seules exceptions sourcées portent sur des versions
 anciennes : `chacha20poly1305` a été audité par NCC Group en 2020, sur la
 série 0.3 (Onyx emploie la 0.11) ; `curve25519-dalek` a été audité par
 Quarkslab en 2019, sur la série 1.x (Onyx emploie la 5.1.0, sous
-`ed25519-dalek` 3.0.0). `argon2`, `hkdf`, `sha2`, `subtle`, `zeroize`,
+`ed25519-dalek` 3.0.0) ; `aes-gcm`, `ghash` et `polyval` l'ont été par NCC
+Group en 2020, dans le même rapport que `chacha20poly1305`, sur des séries
+anciennes ; `crypto-bigint` par NCC Group (son README note que le code a
+beaucoup divergé depuis) ; `rsa` en 2019, sur une version ancienne, et son
+README écrit que des failles trouvées depuis, dont le canal temporel
+« Marvin » des opérations à clé privée (RUSTSEC-2023-0071), sont corrigées
+dans la série 0.10 qu'Onyx emploie, qui n'en appelle d'ailleurs que la
+vérification. `p256`, `p384` et `ecdsa` disent dans leur README n'avoir
+jamais été audités. `argon2`, `hkdf`, `sha2`, `subtle`, `zeroize`,
 `ed25519-dalek` 3.0.0, et depuis 0.14.0 `sha1`, `hmac`, `pbkdf2`, `aes` et
-`aes-kw`, n'ont, à notre connaissance, aucun audit publié. Onyx
-lui-même n'a jamais été audité.
+`aes-kw`, n'ont, à notre connaissance, aucun audit publié. Onyx lui-même n'a jamais été audité.
 
 Ce qui compense, sans remplacer un audit :
 
 - versions **figées exactement** (`=X.Y.Z`) et `Cargo.lock` versionné ;
 - vecteurs officiels (RFC 8439, draft XChaCha A.3.1, RFC 5869, RFC 9106,
   RFC 8032, FIPS 180-4, RFC 2202, RFC 6070, RFC 3394, IEEE 802.11 annexe
-  J.4) et cas limites connus d'Ed25519 ;
-- vecteurs de **Wycheproof** (Ed25519, XChaCha20-Poly1305, HKDF-SHA-256 et
-  SHA-512, HMAC-SHA1, PBKDF2-HMAC-SHA1, AES key wrap : 1 093 vecteurs, tous
-  jugés), copiés avec leur provenance ; deux écarts, voulus et vérifiés :
-  les clés Ed25519 de petit ordre ou à torsion, et l'enveloppe d'une clé de
-  8 octets (que la RFC 3394 exclut), que Wycheproof dit « acceptables »,
-  sont refusées ;
+  J.4, RFC 7748, RFC 4231, et la poignée de main de RFC 8448 § 3 : secret
+  ECDHE, calendrier de clés, enregistrement `Finished` du client chiffré
+  au bit près) et cas limites connus d'Ed25519 ;
+- vecteurs de **Wycheproof** (Ed25519, XChaCha20-Poly1305, HKDF-SHA-256,
+  SHA-384 et SHA-512, HMAC-SHA1, PBKDF2-HMAC-SHA1, AES key wrap, et depuis
+  0.15.0 AES-GCM, ChaCha20-Poly1305, X25519, HMAC-SHA-256 et SHA-384, ECDSA
+  P-256 et P-384, RSA PKCS#1 v1.5 et RSA-PSS : 5 865 vecteurs, tous jugés),
+  copiés avec leur provenance ; trois écarts, voulus et vérifiés : les clés
+  Ed25519 de petit ordre ou à torsion, l'enveloppe d'une clé de 8 octets
+  (que la RFC 3394 exclut) et le secret X25519 nul (que RFC 8446 § 7.4.2
+  interdit), que Wycheproof dit « acceptables », sont refusés ; les nonces
+  AES-GCM et ChaCha20-Poly1305 d'une autre longueur que 12 octets et
+  AES-192, que TLS 1.3 n'emploie pas, sont hors du type et comptés à part ;
 - vecteurs indépendants, engendrés une fois hors du dépôt par OpenSSL et la
   référence C d'Argon2, dont la provenance est écrite dans chaque fichier ;
 - fuzzing déterministe, mutations, Miri.
@@ -101,8 +119,10 @@ Ce qui compense, sans remplacer un audit :
   primitive. *Limite* : une source d'entropie qui emploierait plus de pile
   que cette zone n'est pas couverte. `tests/effacement.rs` lit 64 Kio de pile
   morte après `hkdf_sha512`, `seal`, `open`, `argon2id`, `Generator::new`,
-  `Key32::random`, `SigningKey::from_seed`, `sign`, `pbkdf2_hmac_sha1` et
-  `aes128_unwrap`, chacune seule, et n'y trouve ni la sortie, ni l'IKM, ni
+  `Key32::random`, `SigningKey::from_seed`, `sign`, `pbkdf2_hmac_sha1`,
+  `aes128_unwrap`, et depuis 0.15.0 un enregistrement TLS scellé puis
+  ouvert, un accord X25519, une dérivation HKDF et un HMAC de `tls`,
+  chacune seule, et n'y trouve ni la sortie, ni l'IKM, ni
   le PRK, ni la clé, ni le clair, ni la phrase secrète ou sa clé HMAC
   masquée, ni les
   graines du générateur (même laissées par la source dans sa propre pile),
@@ -126,7 +146,24 @@ Ce qui compense, sans remplacer un audit :
   d'`ed25519-dalek` accepte, est refusée (test et cible de fuzzing, qui
   échouent tous deux si `verify_strict` devient `verify`).
 - **Les comparaisons de secrets sont à temps constant** (`digest::ct_eq`,
-  et la vérification d'une étiquette HMAC-SHA1 tronquée).
+  la vérification d'une étiquette HMAC-SHA1 tronquée, et celle d'une
+  étiquette HMAC de TLS, entière seulement).
+- **Un nonce d'enregistrement TLS ne se choisit pas** : il vaut `iv ⊕
+  numéro` (RFC 8446 § 5.3) ; seul `tls::record::RecordSealer` fait naître
+  un `RecordNonce`, au numéro qui suit, sans retour en arrière ni saut ni
+  retour à zéro après 2⁶⁴ − 1 ; le nonce ne se copie ni ne se clone, `seal`
+  le consomme (le sceller deux fois ne compile pas) et refuse celui d'un
+  autre scelleur. `RecordOpener` n'ouvre que le numéro attendu et n'avance
+  qu'après une étiquette juste (depuis 0.15.0).
+- **La clé X25519 est éphémère** : elle ne naît que du générateur, ne se
+  copie pas, et l'accord la consomme ; un secret partagé nul (clé publique
+  de petit ordre) est refusé (depuis 0.15.0).
+- **Les signatures des certificats ne sont que vérifiées** : Onyx n'offre
+  aucune signature ECDSA ou RSA ni aucun déchiffrement RSA. Une clé RSA de
+  moins de 2 048 bits ou de plus de 8 192, ou d'exposant pair ou inférieur
+  à 3, est refusée avant tout calcul ; une signature ECDSA n'est lue qu'en
+  DER strict ; Ed25519 est vérifié strictement, comme pour `sign` (depuis
+  0.15.0).
 - **Les primitives anciennes disent pourquoi elles existent** : SHA-1,
   HMAC-SHA1, PBKDF2-HMAC-SHA1 et AES key wrap ne se compilent qu'avec la
   fonctionnalité `legacy`, et chaque appel nomme le protocole qui les impose
@@ -193,7 +230,7 @@ Ce qui compense, sans remplacer un audit :
   séparation de domaine à la dérivation, pas le type, qui sépare les
   usages.
 
-## Ce qu'il y a dedans (0.14.0)
+## Ce qu'il y a dedans (0.15.0)
 
 Chaque famille est une fonctionnalité Cargo ; **aucune n'est active par
 défaut**.
@@ -207,11 +244,12 @@ défaut**.
 | `sign` | `sign` | Ed25519 strict, sous domaine, de forme hybride | `ed25519-dalek` =3.0.0, `curve25519-dalek` =5.1.0 |
 | `random` | `rng` | `EntropySource`, fournie par l'appelant ; `Generator` (ChaCha20), d'où sortent clés et nonces | `chacha20` =0.10.2 |
 | `legacy` | `legacy` | **pour les protocoles anciens qui les imposent seulement** (WPA2) : SHA-1, HMAC-SHA1 et sa vérification tronquée à temps constant, PBKDF2-HMAC-SHA1, AES-128 et AES-256 key wrap (RFC 3394) | `sha1` =0.11.0, `hmac` =0.13.0, `pbkdf2` =0.13.0, `aes` =0.9.4, `aes-kw` =0.3.1 |
+| `tls` (active `random` et `sign`) | `tls` | primitives de TLS 1.3 : X25519 (`kx`) ; enregistrements AES-128-GCM, AES-256-GCM et ChaCha20-Poly1305 à nonce dérivé du numéro (`record`) ; SHA-256, SHA-384, transcription, HMAC, HKDF (`hash`) ; vérification seulement d'ECDSA P-256 et P-384, Ed25519, RSA PKCS#1 v1.5 et RSA-PSS (`verify`) | `curve25519-dalek`, `aes-gcm` =0.11.1, `chacha20poly1305`, `sha2`, `hmac`, `hkdf`, `p256` =0.14.0, `p384` =0.14.0, `ecdsa` =0.17.1, `rsa` =0.10.0 |
 | (socle) | `secret` | `Key32`, `Key16`, `SecretBytes`, `Domain`, `scrub_stack`, `CryptoError` | `zeroize` =1.9.2 |
 
 La suite, client par client (chiffrement par étendue pour Ardoise, à nonce
 aléatoire rangé dans le pointeur, décidé ; hachage de mot de passe stockable
-pour les comptes, puis TLS et SSH), est dans la
+pour les comptes, le fournisseur `rustls`, puis SSH), est dans la
 [feuille de route](docs/design/feuille-de-route.md).
 
 ### Coût d'Argon2id, et valeurs proposées pour une connexion
@@ -245,7 +283,8 @@ onyx-crypto = { git = "https://github.com/silex-forge/onyx", rev = "<SHA complet
 ```
 
 Les combinaisons de Géode (`sign`, `hash`), d'Obsidienne (`password`,
-`kdf`, `aead`, `random`, `hash`) et de Tourmaline (`legacy`) sont
+`kdf`, `aead`, `random`, `hash`) et de Tourmaline (`legacy`, puis
+`legacy` et `tls`) sont
 construites et testées par `check.sh`, comme chaque famille seule.
 
 **Sur une cible x86_64 sans SSE2** — `x86_64-unknown-none`, et aussi
@@ -268,6 +307,8 @@ rustflags = [
     # legacy : AES (« fixslice », sans table) et SHA-1 logiciels
     "--cfg", 'aes_backend="soft"',
     "--cfg", 'sha1_backend="soft"',
+    # tls : aussi chacha20, poly1305, curve25519-dalek et aes ci-dessus
+    "--cfg", 'polyval_backend="soft"',
 ]
 ```
 
@@ -275,18 +316,25 @@ Sans elles, `onyx-crypto` refuse de se construire sur cette cible et affiche
 la marche à suivre, au lieu de laisser rustc planter. `hash`, `kdf` et
 `password` n'en demandent aucune ; `random` exige le moteur portable de
 `chacha20` depuis 0.8.0 (son générateur l'emploie) ; `legacy` ceux d'`aes`
-et de `sha1` depuis 0.14.0 : ces crates choisiraient à l'exécution les
-instructions AES et SHA du processeur, qui emploient des registres
-vectoriels que ces cibles ne sauvent pas.
+et de `sha1` depuis 0.14.0 ; `tls` ceux de `chacha20`, `poly1305`,
+`curve25519-dalek`, `aes` et `polyval` (GHASH) depuis 0.15.0 : ces crates
+choisiraient à l'exécution les instructions AES, SHA et de multiplication
+sans retenue du processeur, qui emploient des registres vectoriels que ces
+cibles ne sauvent pas. Les moteurs logiciels d'AES (« fixslice ») et de
+POLYVAL (multiplication « ctmul ») sont à temps constant et sans table.
+*Limite* : `sha2` choisit de même à l'exécution les instructions SHA du
+processeur, et aucune famille n'exige encore son moteur logiciel
+(`sha2_backend="soft"`) : écart antérieur à 0.15.0, noté pour une version
+suivante.
 
 ## Vérifier
 
 ```sh
 ./check.sh             # tout : documents, fmt, clippy, tests, mutants,
-                       # doc, douze combinaisons de fonctionnalités (tests,
-                       # no_std) et les 128 sous clippy, garde, aucun C,
-                       # essai de la porte et ses mutants, fuzzing court,
-                       # Miri
+                       # doc, quatorze combinaisons de fonctionnalités
+                       # (tests, no_std) et les 256 sous clippy, garde,
+                       # aucun C, essai de la porte et ses mutants,
+                       # fuzzing court, Miri
 ./check.sh --no-miri   # sans Miri
 ```
 
@@ -296,7 +344,7 @@ graine (`onyx-fuzz <cible> --case GRAINE`). Une étape n'est verte que si
 elle a produit tous ses résultats attendus (nombre de tests Miri, de cibles
 de fuzzing, de mutants jugés). Sous Miri, un test ignoré n'est pas un test
 vert : la porte compte à part les tests exécutés et les ignorés, et exige
-pour chaque ignoré une raison écrite dans `scripts/miri-ignores.txt` (quatre
+pour chaque ignoré une raison écrite dans `scripts/miri-ignores.txt` (six
 aujourd'hui, trop longs pour l'interpréteur, joués hors Miri).
 `scripts/essai-porte.sh` met la porte à l'épreuve à chaque passage : faux
 `cargo`, faux banc de fuzzing, dépôts factices dont une crate locale

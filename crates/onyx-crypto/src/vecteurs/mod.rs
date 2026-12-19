@@ -42,7 +42,8 @@ pub(crate) fn hex(s: &str) -> Vec<u8> {
     feature = "aead",
     feature = "kdf",
     feature = "legacy",
-    feature = "sign"
+    feature = "sign",
+    feature = "tls"
 ))]
 #[allow(dead_code)]
 mod json;
@@ -51,6 +52,7 @@ mod rfc;
     feature = "aead",
     feature = "kdf",
     feature = "legacy",
-    feature = "sign"
+    feature = "sign",
+    feature = "tls"
 ))]
 mod wycheproof;

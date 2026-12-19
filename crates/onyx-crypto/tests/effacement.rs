@@ -186,7 +186,8 @@ fn secret_efface_sur_toute_sa_capacite() {
         feature = "aead",
         feature = "legacy",
         feature = "password",
-        feature = "random"
+        feature = "random",
+        feature = "tls"
     )),
     allow(dead_code, unused_imports)
 )]
@@ -297,6 +298,10 @@ mod pile {
             ("pbkdf2", depth(legacy::raw_pbkdf2)),
             #[cfg(feature = "legacy")]
             ("aes-kw", depth(legacy::raw_unwrap)),
+            #[cfg(feature = "tls")]
+            ("aes-gcm", depth(tls::raw_seal)),
+            #[cfg(feature = "tls")]
+            ("x25519", depth(tls::raw_x25519)),
         ];
         eprintln!(
             "profondeur de pile des crates nues : {depths:?} ; zone réécrite : {}",
@@ -335,7 +340,8 @@ mod pile {
             feature = "aead",
             feature = "legacy",
             feature = "password",
-            feature = "sign"
+            feature = "sign",
+            feature = "tls"
         )),
         allow(dead_code)
     )]
@@ -344,7 +350,10 @@ mod pile {
     }
 
     /// Motif fixe de test (clés et graines des mesures).
-    #[cfg_attr(not(any(feature = "aead", feature = "sign")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "aead", feature = "sign", feature = "tls")),
+        allow(dead_code)
+    )]
     fn pattern(seed: u8) -> [u8; 32] {
         core::array::from_fn(|i| {
             seed.wrapping_add(u8::try_from(2 * i).unwrap())
@@ -392,6 +401,207 @@ mod pile {
             core::array::from_fn(|i| leaky_byte(call, i)),
             core::array::from_fn(|i| leaky_byte(call, 16 + i)),
         ]
+    }
+
+    #[cfg(feature = "tls")]
+    mod tls {
+        use super::{black_box, first16, measure, measure_then, pattern};
+        use aes_gcm::aead::AeadInOut as _;
+        use aes_gcm::{Aes128Gcm, KeyInit as _};
+        use curve25519_dalek::montgomery::MontgomeryPoint;
+        use hmac::{Hmac, Mac as _};
+        use onyx_crypto::tls::hash::{HashAlgorithm, HmacKey, Prk};
+        use onyx_crypto::tls::kx::X25519Secret;
+        use onyx_crypto::tls::record::{AeadAlgorithm, RecordOpener, RecordSealer, TAG_LEN};
+        use onyx_crypto::{EntropySource, Generator, RandomError};
+        use sha2::Sha384;
+        use std::sync::{Mutex, OnceLock};
+
+        const PLAIN: &[u8; 64] =
+            b"CLAIR-SECRET-0123456789abcdef-CLAIR-SECRET-0123456789abcdef-1234";
+        const IV: [u8; 12] = [7; 12];
+        /// Clé hors de la pile (une copie dans le cadre du test fausserait
+        /// la mesure).
+        static KEY: [u8; 16] = *b"CLE-AES-DE-TEST!";
+
+        /// Témoin : AES-128-GCM par la crate nue, sans balayage.
+        #[inline(never)]
+        pub(super) fn raw_seal() {
+            let cipher = Aes128Gcm::new(&KEY.into());
+            let mut buf = *PLAIN;
+            let tag = cipher
+                .encrypt_inout_detached(&IV.into(), b"aad", buf.as_mut_slice().into())
+                .unwrap();
+            black_box((&buf, tag));
+        }
+
+        /// Témoin : X25519 par la crate nue, sans balayage.
+        #[inline(never)]
+        pub(super) fn raw_x25519() {
+            let shared = MontgomeryPoint(pattern(43)).mul_clamped(pattern(45));
+            black_box(shared.to_bytes());
+        }
+
+        /// Scelleur fait d'avance : la mesure ne voit que `seal`.
+        fn sealer() -> &'static Mutex<RecordSealer> {
+            static SEALER: OnceLock<Mutex<RecordSealer>> = OnceLock::new();
+            SEALER.get_or_init(|| {
+                Mutex::new(RecordSealer::new(AeadAlgorithm::Aes128Gcm, &KEY, &IV).unwrap())
+            })
+        }
+
+        /// Un enregistrement scellé une fois, au numéro 0, et son étiquette.
+        fn sealed() -> &'static (Vec<u8>, [u8; TAG_LEN]) {
+            static SEALED: OnceLock<(Vec<u8>, [u8; TAG_LEN])> = OnceLock::new();
+            SEALED.get_or_init(|| {
+                let mut s = RecordSealer::new(AeadAlgorithm::Aes128Gcm, &KEY, &IV).unwrap();
+                let mut buf = PLAIN.to_vec();
+                let nonce = s.next_nonce().unwrap();
+                let tag = s.seal(nonce, b"aad", &mut buf).unwrap();
+                (buf, tag)
+            })
+        }
+
+        /// `seal` seul ; clair sur le tas : seules les copies d'Onyx tombent
+        /// sur la pile.
+        #[inline(never)]
+        fn seal() {
+            let mut sealer = sealer().lock().unwrap();
+            let mut buf = PLAIN.to_vec();
+            let nonce = sealer.next_nonce().unwrap();
+            black_box(sealer.seal(nonce, b"aad", &mut buf).unwrap());
+            black_box(&mut buf);
+        }
+
+        /// `RecordSealer::new` seul : l'extension de la clé (clés de tour
+        /// construites sur la pile avant d'être rangées sur le tas).
+        #[inline(never)]
+        fn create() {
+            black_box(RecordSealer::new(AeadAlgorithm::Aes128Gcm, &KEY, &IV).unwrap());
+        }
+
+        /// `RecordOpener::new` puis `open` seuls.
+        #[inline(never)]
+        fn open() {
+            let (body, tag) = sealed();
+            let mut opener = RecordOpener::new(AeadAlgorithm::Aes128Gcm, &KEY, &IV).unwrap();
+            let mut buf = body.clone();
+            opener.open(0, b"aad", &mut buf, tag).unwrap();
+            black_box(&mut buf);
+        }
+
+        /// Ni la clé ni le clair dans la pile après `seal` seul, puis après
+        /// `open` seul (AES « fixslice » : les clés de tour sont dans
+        /// l'état, sur le tas, effacées à la libération).
+        #[test]
+        fn record() {
+            let _ = (sealer(), sealed());
+            let needles = [KEY, first16(PLAIN), first16(&PLAIN[32..])];
+            let witness = measure(raw_seal, &needles);
+            let after_new = measure(create, &needles);
+            let after_seal = measure(seal, &needles);
+            let after_open = measure(open, &needles);
+            eprintln!(
+                "aes-gcm (clé, clair×2) — crate nue : {witness:?} ; new : {after_new:?} ; seal : {after_seal:?} ; open : {after_open:?}"
+            );
+            assert!(
+                witness.iter().sum::<usize>() > 0,
+                "la mesure ne voit plus les copies de la crate nue"
+            );
+            assert_eq!(after_new, [0; 3], "clé restée dans la pile après new");
+            assert_eq!(after_seal, [0; 3], "secrets restés dans la pile après seal");
+            assert_eq!(after_open, [0; 3], "secrets restés dans la pile après open");
+        }
+
+        /// Source d'essai : suite congruentielle.
+        struct Lcg(u64);
+        impl EntropySource for Lcg {
+            fn fill(&mut self, out: &mut [u8]) -> Result<(), RandomError> {
+                for b in out {
+                    self.0 = self
+                        .0
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1_442_695_040_888_963_407);
+                    *b = self.0.to_be_bytes()[0];
+                }
+                Ok(())
+            }
+        }
+
+        static SHARED: Mutex<[u8; 32]> = Mutex::new([0; 32]);
+
+        #[inline(never)]
+        fn agree() {
+            let mut rng = Generator::new(Lcg(3)).unwrap();
+            let secret = X25519Secret::random(&mut rng).unwrap();
+            let shared = secret.agree(&pattern(43)).unwrap();
+            SHARED.lock().unwrap().copy_from_slice(shared.expose());
+        }
+
+        /// Le secret partagé ne reste pas dans la pile après `agree` (il
+        /// n'est rendu que dans une `Key32`, sur le tas) ; témoin : la
+        /// crate nue.
+        #[test]
+        fn x25519() {
+            let shared = MontgomeryPoint(pattern(43))
+                .mul_clamped(pattern(45))
+                .to_bytes();
+            let witness = measure(raw_x25519, &[first16(&shared), first16(&shared[16..])]);
+            let found = measure_then(agree, || {
+                let shared = *SHARED.lock().unwrap();
+                vec![first16(&shared), first16(&shared[16..])]
+            });
+            eprintln!("x25519 (secret×2) — crate nue : {witness:?} ; Onyx : {found:?}");
+            assert_eq!(found, [0; 2], "secret partagé resté dans la pile");
+        }
+
+        const IKM: [u8; 32] = *b"MATIERE-SECRETE-HKDF-0123456789a";
+
+        /// PRK de `extract(Sha384, "sel", IKM)`, calculé par la crate nue.
+        fn prk() -> Vec<u8> {
+            let mut mac = <Hmac<Sha384> as hmac::KeyInit>::new_from_slice(b"sel").unwrap();
+            mac.update(&IKM);
+            mac.finalize().into_bytes().to_vec()
+        }
+
+        /// Témoin : l'extraction par la crate nue, sans balayage.
+        #[inline(never)]
+        pub(super) fn raw_extract() {
+            black_box(prk());
+        }
+
+        #[inline(never)]
+        fn extract() {
+            black_box(Prk::extract(HashAlgorithm::Sha384, b"sel", &IKM).unwrap());
+        }
+
+        #[inline(never)]
+        fn expand_and_hmac() {
+            let prk = Prk::from_okm(HashAlgorithm::Sha384, &prk()[..48]).unwrap();
+            let mut okm = [0u8; 48];
+            prk.expand(&[b"info"], &mut okm).unwrap();
+            black_box(&okm);
+            let mac = HmacKey::new(HashAlgorithm::Sha256, &IKM);
+            black_box(mac.sign(&[b"m"]));
+        }
+
+        /// Ni le PRK après l'extraction ; ni la matière d'entrée, ni sa clé
+        /// HMAC masquée après l'expansion et un HMAC.
+        #[test]
+        fn hkdf() {
+            let prk = prk();
+            let padded = |pad: u8| -> [u8; 16] { core::array::from_fn(|i| IKM[i] ^ pad) };
+            let after_extract_needles = [first16(&prk), first16(&prk[16..]), first16(&IKM)];
+            let witness = measure(raw_extract, &after_extract_needles);
+            let after_extract = measure(extract, &after_extract_needles);
+            let needles = [first16(&IKM), padded(0x36), padded(0x5c), first16(&prk)];
+            let after_expand = measure(expand_and_hmac, &needles);
+            eprintln!(
+                "hkdf (tls) — extraction nue : {witness:?} ; extract : {after_extract:?} ; expand et hmac : {after_expand:?}"
+            );
+            assert_eq!(after_extract, [0; 3], "PRK resté dans la pile");
+            assert_eq!(after_expand, [0; 4], "secrets restés dans la pile");
+        }
     }
 
     #[cfg(feature = "legacy")]

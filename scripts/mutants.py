@@ -49,6 +49,7 @@ T_PARAMS = ("--test", "vecteurs")
 T_KDF = ("--test", "vecteurs", "--test", "croisement")
 T_SIGN = ("--test", "signature")
 T_LEGACY = ("--test", "ancien")
+T_TLS = ("--lib", "--test", "tls")
 # Une cible de fuzzing seule, dans le banc `onyx-fuzz` (nom de test en filtre).
 T_FUZZ_VERIFY = ("--lib", "ed25519_verify_alone")
 T_FUZZ_KEY = ("--lib", "ed25519_key_alone")
@@ -229,6 +230,52 @@ MUTANTS = [
     m("legacy : PBKDF2 nu offert aux clients", "legacy.rs",
       "#[cfg(test)]\npub(crate) fn pbkdf2_hmac_sha1_for_vectors(",
       "pub fn pbkdf2_hmac_sha1_for_vectors(", T_DOC),
+    # --- primitives de TLS 1.3 (`tls`, 0.15.0).
+    m("tls : secret X25519 nul accepté", "tls/kx.rs", "        if nonzero {", "        if true {",
+      T_TLS),
+    m("tls : accord X25519 sans balayage", "tls/kx.rs", "        let nonzero = scrubbed(|| {",
+      "        let nonzero = " + UNSCRUBBED + "{", T_STACK, BOTH),
+    m("tls : numéro petit-boutiste dans le nonce", "tls/record.rs",
+      "zip(seq.to_be_bytes())", "zip(seq.to_le_bytes())", T_TLS),
+    m("tls : le numéro du scelleur revient à zéro", "tls/record.rs",
+      "        self.next = seq.checked_add(1).ok_or(CryptoError::Sequence)?;",
+      "        self.next = seq.wrapping_add(1);", T_TLS),
+    m("tls : nonce d'un numéro choisi", "tls/record.rs",
+      "        if seq != self.next {\n            return Err(CryptoError::Sequence);\n        }\n        self.next_nonce()",
+      "        self.next = seq;\n        self.next_nonce()", T_TLS),
+    m("tls : nonce d'un autre scelleur accepté", "tls/record.rs",
+      "        if nonce.sealer != self.id {", "        if false {", T_TLS),
+    m("tls : l'ouvreur prend tout numéro", "tls/record.rs",
+      "        if seq != self.next {\n            return Err(CryptoError::Sequence);\n        }\n        let after",
+      "        let after", T_TLS),
+    m("tls : l'ouvreur avance sur un refus", "tls/record.rs",
+      "        self.cipher\n            .open(&derive(&self.iv.0, seq), aad, in_out, tag)?;\n        self.next = after;",
+      "        self.next = after;\n        self.cipher\n            .open(&derive(&self.iv.0, seq), aad, in_out, tag)?;",
+      T_TLS),
+    m("tls : clé d'enregistrement étendue sans balayage", "tls/record.rs",
+      "        scrubbed(|| {\n            Ok(match algorithm {",
+      "        " + UNSCRUBBED + "{\n            Ok(match algorithm {", T_STACK, BOTH),
+    m("tls : enregistrement scellé sans balayage", "tls/record.rs",
+      "        let buffer = in_out.into();\n        scrubbed(|| match self {\n            Self::Aes128Gcm(c) => c\n                .encrypt",
+      "        let buffer = in_out.into();\n        " + UNSCRUBBED + "match self {\n            Self::Aes128Gcm(c) => c\n                .encrypt",
+      T_STACK, BOTH),
+    m("tls : étiquette HMAC tronquée acceptée", "tls/hash.rs",
+      "mac::<Hmac<Sha256>>(key, parts).verify_slice(tag)",
+      "mac::<Hmac<Sha256>>(key, parts).verify_truncated_left(tag)", T_TLS),
+    m("tls : HKDF sans matière d'entrée", "tls/hash.rs", "        if ikm.is_empty() {",
+      "        if false {", T_TLS),
+    m("tls : sortie de HKDF laissée sur un refus", "tls/hash.rs", "        if result.is_err() {",
+      "        if false {", T_TLS),
+    m("tls : extraction HKDF sans balayage", "tls/hash.rs", "        scrubbed(|| {\n            let mut prk",
+      "        " + UNSCRUBBED + "{\n            let mut prk", T_STACK, BOTH),
+    m("tls : clé RSA de 1 024 bits acceptée", "tls/verify.rs",
+      "(RSA_MIN_BITS..=RSA_MAX_BITS).contains(&bits)", "(1024..=RSA_MAX_BITS).contains(&bits)",
+      T_TLS),
+    m("tls : scellement à nonce choisi offert aux clients", "tls/record.rs",
+      "    #[cfg(test)]\n    pub(crate) fn seal_for_vectors(", "    pub fn seal_for_vectors(", T_DOC),
+    m("tls : clé X25519 posée offerte aux clients", "tls/kx.rs",
+      "    #[cfg(test)]\n    pub(crate) fn from_bytes_for_vectors(",
+      "    pub fn from_bytes_for_vectors(", T_DOC),
 ]
 
 # Mutants équivalents, avec leur raison. Le balayage du tirage, dit
@@ -238,6 +285,12 @@ EQUIVALENTS = {
     "M22 PRK non effacé": "le PRK vit dans le cadre de `raw`, que le balayage de `hkdf_sha512` "
                           "réécrit (mesuré : sans les deux, le PRK reste ; sans l'effacement "
                           "seul, il n'en reste rien)",
+    "tls : accord X25519 sans balayage": "le secret partagé passe dans la `Key32` et sa copie de "
+                                         "pile est effacée à la main ; mesuré sans le balayage, "
+                                         "rien n'en reste dans les deux profils. La clé secrète "
+                                         "et l'échelle de Montgomery, que le balayage couvre "
+                                         "aussi, ne sont pas nommables par le test (clé tirée "
+                                         "du générateur)",
 }
 
 

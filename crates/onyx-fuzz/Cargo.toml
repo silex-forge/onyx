@@ -13,7 +13,7 @@ publish.workspace = true
 # à la cible `ed25519_key`, pour un prédicat de validité écrit autrement.
 # Le banc exerce toutes les familles d'Onyx.
 [dependencies]
-onyx-crypto = { path = "../onyx-crypto", features = ["aead", "hash", "kdf", "legacy", "password", "random", "sign"] }
+onyx-crypto = { path = "../onyx-crypto", features = ["aead", "hash", "kdf", "legacy", "password", "random", "sign", "tls"] }
 curve25519-dalek.workspace = true
 hkdf.workspace = true
 sha2.workspace = true

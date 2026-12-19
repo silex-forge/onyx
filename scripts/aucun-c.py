@@ -38,6 +38,10 @@ import sys
 ALLOWED_BUILD = {
     "cpufeatures 0.3.2",
     "curve25519-dalek 5.1.0",
+    # Relu en 0.15.0 (`tls`, tiré par `crypto-bigint`, sous `rsa`, `p256` et
+    # `p384`) : autocfg 1.5.2 compile une expression par `rustc`
+    # (`has_total_cmp`), rien d'autre.
+    "num-traits 0.2.19",
     "proc-macro2 1.0.107",
     "quote 1.0.47",
 }

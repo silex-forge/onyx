@@ -4,6 +4,95 @@
 > de HKDF est encadré et **toutes les clés dérivées par `hkdf_sha512`
 > changent** (comme en 0.4.0). Voir l'entrée 0.11.0.
 
+## 0.15.0 — 2026-12-19 · « Les primitives de TLS 1.3, nonce compté et non tiré »
+
+Ce qu'une pile TLS 1.3 appelle — et rien du protocole — entre dans Onyx,
+pour le futur `tourmaline-tls` et le fournisseur `rustls` d'Onyx
+(conception N12, d'après le § 8.1 du plan du réseau de Silex). Aucune
+interface existante ne change, aucun octet dérivé non plus.
+
+- **Nouvelle famille `tls`** (module `tls`, active `random` et `sign`) :
+  - `tls::kx` : **X25519** (RFC 7748). `X25519Secret` ne naît que du
+    générateur, ne se copie pas, s'efface ; `agree(self, pair)` la consomme
+    (un second accord ne compile pas) et **refuse un secret nul** (pair de
+    petit ordre, RFC 8446 § 7.4.2) ;
+  - `tls::record` : enregistrements **AES-128-GCM, AES-256-GCM et
+    ChaCha20-Poly1305** (nonce de 12 octets, étiquette de 16). **Le nonce
+    vaut `iv ⊕ numéro`** (RFC 8446 § 5.3) : `RecordSealer` est seul à faire
+    naître un `RecordNonce`, au numéro qui suit (`next_nonce`, ou
+    `nonce_for(n)` pour le seul numéro attendu), sans retour en arrière ni
+    retour à zéro après 2⁶⁴ − 1 ; le nonce ne se copie ni ne se clone,
+    `seal` le consomme (le sceller deux fois ne compile pas) et refuse
+    celui d'un autre scelleur. `RecordOpener` n'ouvre que le numéro attendu
+    et n'avance qu'après une étiquette juste ; sur refus, le chiffré reste
+    tel quel. Nouvelle variante `CryptoError::Sequence` ;
+  - `tls::hash` : **SHA-256 et SHA-384** (`hash`, `Transcript` clonable à
+    instantanés), **HMAC** (`HmacKey`, vérification de l'étiquette entière
+    à temps constant), **HKDF** de RFC 5869 (`Prk` : `extract`, qui refuse
+    une IKM vide, `extract_from_zero_ikm`, le zéro du calendrier de TLS
+    nommé, `from_okm`, `expand`, qui remet la sortie à zéro sur refus) ;
+  - `tls::verify` : **vérification seulement** des signatures des
+    certificats et de `CertificateVerify` : ECDSA P-256 et P-384 (SHA-256
+    ou SHA-384, clé SEC1, signature DER stricte), Ed25519 (vérification
+    stricte de `sign`, message tel quel), RSA PKCS#1 v1.5 et RSA-PSS
+    (SHA-256/384/512, sel de la longueur de l'empreinte), clé `RSAPublicKey`
+    DER de **2 048 à 8 192 bits**, refusée avant tout calcul sinon. Aucune
+    signature ECDSA ou RSA, aucun déchiffrement RSA n'est offert.
+- **Crates** épinglées : `aes-gcm` =0.11.1 (AES « fixslice » sans table, ou
+  instructions AES ; GHASH par `polyval`, multiplication à temps constant),
+  `p256` =0.14.0, `p384` =0.14.0, `ecdsa` =0.17.1, `rsa` =0.10.0
+  (`encoding`, `pkcs1v15`) ; `curve25519-dalek`, `chacha20poly1305`,
+  `sha2`, `hmac`, `hkdf` déjà présents. État d'audit relu dans les README
+  publiés : `aes-gcm`, `ghash`, `polyval` (NCC Group, 2020, séries
+  anciennes), `crypto-bigint` (NCC Group, code divergé depuis), `rsa`
+  (2019, version ancienne ; RUSTSEC-2023-0071 corrigé en 0.10, opérations
+  à clé privée qu'Onyx n'appelle pas), `p256`, `p384`, `ecdsa` (« never
+  been independently audited »). Contrôle « aucun C » : `num-traits`
+  0.2.19 entre dans la liste blanche des scripts de construction, relu
+  (`autocfg` n'interroge que `rustc`) ; 70 crates examinées. Grès n'offre
+  aucune primitive : rien n'en est tiré.
+- **Cible sans SSE2** : `tls` exige les moteurs logiciels d'`aes`, de
+  `polyval` (`--cfg polyval_backend="soft"`, nouveau), de `poly1305` et de
+  `chacha20` (et `curve25519-dalek`, par `sign`) ; garde vérifiée par
+  `check.sh` sur `x86_64-unknown-none` et `x86_64-unknown-uefi`, construction
+  en profil de test et optimisé. *Limite notée* : `sha2` choisit encore à
+  l'exécution les instructions SHA du processeur sur ces cibles, faute de
+  `sha2_backend="soft"` exigé (écart antérieur, à corriger).
+- **Vecteurs** : RFC 7748 § 5.2 et § 6.1 ; RFC 8448 § 3 (secret ECDHE des
+  deux côtés, calendrier de clés jusqu'au secret maître, clés et `iv` des
+  deux sens, enregistrement `Finished` du client scellé et ouvert au bit
+  près par l'interface publique) ; RFC 4231 (cas 2) ; FIPS 180-4 ; RFC 8032
+  (TEST 2). Wycheproof, même révision, 4 772 vecteurs de plus (5 865 en
+  tout) : AES-GCM (79 acceptés, 54 refusés, 183 hors du type : nonces
+  d'autre longueur que 12 octets, AES-192), ChaCha20-Poly1305 (256, 60,
+  9), X25519 (487, 31), HMAC-SHA-256 et SHA-384, HKDF-SHA-256 et SHA-384,
+  ECDSA (P-256/SHA-256, P-384/SHA-384, P-384/SHA-256), RSA PKCS#1 v1.5
+  (2 048 à 4 096 bits) et RSA-PSS. **Troisième écart voulu avec
+  Wycheproof** : les 31 secrets X25519 nuls (« acceptables ») sont
+  refusés.
+- **Effacement** : extension de clé, scellement, ouverture, accord X25519,
+  extraction et expansion HKDF, HMAC passent par `scrubbed` ;
+  `tests/effacement.rs` mesure la pile morte après `RecordSealer::new`,
+  `seal`, `RecordOpener::new` et `open` (ni la clé, ni le clair), après
+  `agree` (ni le secret partagé), après `Prk::extract` (ni le PRK), après
+  `expand` et un HMAC (ni la matière d'entrée, ni sa clé masquée), avec
+  témoins des crates nues ; `aes-gcm` et X25519 entrent dans la mesure de
+  profondeur de pile.
+- **Porte** : huitième famille, donc 256 combinaisons sous clippy ;
+  combinaisons `tls` seule, toutes, et `legacy,tls` (Tourmaline) ; garde ;
+  dix-sept mutants de plus (seize tués, un équivalent dit tel avec sa
+  raison : l'accord X25519 sans balayage, dont le secret partagé est
+  effacé à la main) ; cibles de fuzzing `tls_record` (enregistrement
+  changé, numéro décalé, autre clé ou autre `iv` : refusé, sans faire
+  avancer l'ouvreur ni toucher au chiffré) et `tls_signature` (Ed25519
+  intacte seule acceptée ; octets quelconques en ECDSA et RSA refusés sans
+  panique) ; quatre tests `compile_fail` de plus (primitives nues de
+  test : scellement et ouverture à nonce choisi, clé X25519 posée, HKDF
+  de longueur quelconque) ; sous Miri, deux tests ignorés et justifiés
+  (Wycheproof ECDSA, 600 s dépassées même à un vecteur sur 25 ; RSA
+  PKCS#1 v1.5, 528 s, trop près du plafond), RSA-PSS, AES-GCM,
+  ChaCha20-Poly1305, X25519, HMAC et HKDF y passent.
+
 ## 0.14.0 — 2026-12-19 · « Les primitives anciennes, nommées par leur protocole »
 
 Tourmaline (WPA2-Personnel) avait écrit en proposition, dans son dépôt

@@ -26,6 +26,11 @@ Depuis 0.3.0, chacune n'est tirée que par sa fonctionnalité (colonne
 | `pbkdf2` | =0.13.0 | MIT OR Apache-2.0 | `legacy` | PBKDF2-HMAC-SHA1 (PSK de WPA2) | aucun |
 | `aes` | =0.9.4 | MIT OR Apache-2.0 | `legacy` | AES, moteur « fixslice » sans table, ou instructions AES de l'hôte | aucun |
 | `aes-kw` | =0.3.1 | MIT OR Apache-2.0 | `legacy` | AES key wrap (RFC 3394) | aucun |
+| `aes-gcm` | =0.11.1 | Apache-2.0 OR MIT | `tls` | AES-128-GCM, AES-256-GCM des enregistrements | NCC Group, 2020, série ancienne seulement (même rapport que `chacha20poly1305`) |
+| `p256` | =0.14.0 | Apache-2.0 OR MIT | `tls` | P-256 (vérification ECDSA) | aucun (« never been independently audited », README) |
+| `p384` | =0.14.0 | Apache-2.0 OR MIT | `tls` | P-384 (vérification ECDSA) | aucun (idem) |
+| `ecdsa` | =0.17.1 | Apache-2.0 OR MIT | `tls` | vérification ECDSA sur empreinte, signature DER | aucun (idem) |
+| `rsa` | =0.10.0 | MIT OR Apache-2.0 | `tls` | vérification RSA PKCS#1 v1.5 et RSA-PSS, clé `RSAPublicKey` DER | 2019, version ancienne ; failles trouvées depuis, dont RUSTSEC-2023-0071 (« Marvin », opérations à clé privée, qu'Onyx n'appelle pas), corrigées en 0.10 selon le README |
 
 Fonctions activées : `argon2` sans ses fonctions par défaut, avec `alloc` et
 `zeroize` ; `chacha20poly1305` sans ses fonctions par défaut, avec `zeroize` ;
@@ -34,7 +39,13 @@ Fonctions activées : `argon2` sans ses fonctions par défaut, avec `alloc` et
 `fast` (tables précalculées de la base) et `zeroize` (les mêmes que Géode) ;
 `curve25519-dalek` sans ses fonctions par défaut ; `sha1`, `hmac`, `aes`
 et `aes-kw` sans leurs fonctions par défaut, avec `zeroize` ; `pbkdf2`
-sans ses fonctions par défaut, avec `hmac`. Avis RustSec connus des
+sans ses fonctions par défaut, avec `hmac` ; `aes-gcm` sans ses fonctions
+par défaut, avec `aes` et `zeroize` ; `ecdsa` sans ses fonctions par
+défaut, avec `der` ; `p256` et `p384` sans leurs fonctions par défaut,
+avec `ecdsa` ; `rsa` sans ses fonctions par défaut, avec `encoding` et
+`pkcs1v15`. `tls` tire aussi, par leur fonctionnalité, `curve25519-dalek`
+(X25519, `MontgomeryPoint`), `chacha20poly1305`, `sha2`, `hmac` et
+`hkdf`. Avis RustSec connus des
 crates d'Ed25519, corrigés dans les versions employées : RUSTSEC-2022-0093
 (oracle de double clé publique d'`ed25519-dalek`, corrigé en 2.0),
 RUSTSEC-2024-0344 (canal temporel de `curve25519-dalek`, corrigé en 4.1.3).
@@ -51,7 +62,19 @@ test directe, pour recalculer la clé d'Argon2id depuis un bloc rendu), `block-b
 0.11.3, `hybrid-array` 0.4.16, `inout` 0.2.6, `poly1305`
 0.9.1, `typenum` 1.20.1, `universal-hash` 0.6.1 ; pour Ed25519,
 `ed25519` 3.0.0 et `signature` 3.0.0 (RustCrypto, MIT OR Apache-2.0) ;
-pour `legacy` (0.14.0), `cpubits` 0.1.1 (RustCrypto, MIT OR Apache-2.0).
+pour `legacy` (0.14.0), `cpubits` 0.1.1 (RustCrypto, MIT OR Apache-2.0) ;
+pour `tls` (0.15.0), toutes de RustCrypto sous MIT OR Apache-2.0 (ou
+MIT/Apache-2.0) : `ghash` 0.6.0 et `polyval` 0.7.3 (audités par NCC Group
+en 2020 avec `aes-gcm`, sur des séries anciennes), `crypto-bigint` 0.7.12
+(audité par NCC Group ; le code a beaucoup divergé depuis, dit son
+README), et, sans audit publié à notre connaissance, `ctr` 0.10.1, `elliptic-curve` 0.14.3, `primeorder` et
+`primefield` 0.14.0, `ff` et `group` 0.14.0, `wnaf` 0.14.1,
+`crypto-primes` 0.7.2, `der` 0.8.3, `sec1` 0.8.1,
+`spki` 0.8.1, `pkcs1` 0.8.0, `pkcs8` 0.11.0, `pem-rfc7468` 1.0.0,
+`const-oid` 0.10.3, `base16ct` 1.0.0, `rfc6979` 0.6.0, `rand_core`
+0.10.1 ; et `num-traits` 0.2.19 (projet rust-num, MIT OR Apache-2.0),
+dont le script de construction, relu, ne fait qu'interroger `rustc` par
+`autocfg` 1.5.2 (construction seulement).
 
 À la construction seulement (aucun code embarqué), pour `curve25519-dalek` :
 `rustc_version` 0.4.1 et `semver` 1.0.28 (script de construction), et, pour
@@ -63,14 +86,21 @@ avec `proc-macro2` 1.0.107, `quote` 1.0.47, `syn` 2.0.119 et
 ## Banc de fuzzing
 
 `onyx-fuzz` (hôte, non publiée) ne tire rien de plus : `hkdf`, `sha2` et
-`curve25519-dalek` y servent de référence, appelées directement.
+`curve25519-dalek` y servent de référence, appelées directement. Les tests
+d'effacement emploient `aes-gcm` nu comme témoin (dépendance de
+développement).
+
+## Grès
+
+Grès, la bibliothèque partagée de Silex, n'offre aucune primitive
+cryptographique (son lecteur borné ne sert pas ici) : Onyx ne la tire pas.
 
 ## Cible sans `std`
 
 Pour `x86_64-unknown-none`, les moteurs portables de `poly1305`, de
-`chacha20`, de `curve25519-dalek`, et depuis 0.14.0 d'`aes` et de `sha1`
-(instructions du processeur choisies à l'exécution, registres vectoriels
-que la cible ne sauve pas), sont exigés (rustc 1.96.0 plante sur le
+`chacha20`, de `curve25519-dalek`, depuis 0.14.0 d'`aes` et de `sha1`, et
+depuis 0.15.0 de `polyval` (instructions du processeur choisies à
+l'exécution, registres vectoriels que la cible ne sauve pas), sont exigés (rustc 1.96.0 plante sur le
 moteur AVX2 de `poly1305` et sur le dorsal vectoriel de `curve25519-dalek`) : voir [conception, §7](design/conception.md#7-cible-sans-std--le-plantage-de-rustc-1960).
 
 ## Règles

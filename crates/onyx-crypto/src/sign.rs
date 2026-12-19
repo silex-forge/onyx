@@ -208,7 +208,14 @@ pub fn signed_message(domain: &Domain, message: &[u8]) -> Vec<u8> {
     out
 }
 
-fn verify_raw(key: &PublicKey, message: &[u8], signature: &Signature) -> Result<(), CryptoError> {
+/// Vérification stricte du message tel quel, sans domaine : celle de
+/// [`verify`], et celle de TLS (`tls::verify`), où le message est fixé par
+/// le protocole.
+pub(crate) fn verify_raw(
+    key: &PublicKey,
+    message: &[u8],
+    signature: &Signature,
+) -> Result<(), CryptoError> {
     let classical = key
         .ed25519
         .verify_strict(

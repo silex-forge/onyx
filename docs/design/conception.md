@@ -55,6 +55,7 @@ défaut** (N6) : un client ne compile que ce qu'il emploie.
 | `aead` | `aead` ; active `random`, seul moyen de faire naître un nonce | `chacha20poly1305` |
 | `sign` | `sign` | `ed25519-dalek`, `curve25519-dalek` |
 | `legacy` (0.14.0) | `legacy` : SHA-1, HMAC-SHA1, PBKDF2-HMAC-SHA1, AES key wrap, pour les protocoles anciens qui les imposent seulement (N11) | `sha1`, `hmac`, `pbkdf2`, `aes`, `aes-kw` |
+| `tls` (0.15.0) | `tls::kx`, `tls::record`, `tls::hash`, `tls::verify` : les primitives de TLS 1.3 (N12) ; active `random` (clé X25519 tirée) et `sign` (Ed25519 strict) | `curve25519-dalek`, `aes-gcm`, `chacha20poly1305`, `sha2`, `hmac`, `hkdf`, `p256`, `p384`, `ecdsa`, `rsa` |
 
 Les variantes de `CryptoError` existent quelles que soient les
 fonctionnalités : un `match` d'un client ne dépend pas de ce qu'un autre
@@ -84,18 +85,30 @@ client active dans le même arbre (Cargo unifie les fonctionnalités).
 | `legacy::hmac_sha1_verify(protocole, clé, morceaux, étiquette)` | étiquette entière ou tronquée à gauche (10 à 20 octets), comparée à temps constant ; `Authentication` sinon |
 | `legacy::pbkdf2_hmac_sha1(protocole, phrase, sel, tours)` | 32 octets en `Key32` (PSK de WPA2) ; phrase vide (`EmptyPassphrase`) et zéro tour (`KdfParams`) refusés |
 | `legacy::aes128_wrap`, `aes256_wrap`, `aes128_unwrap`, `aes256_unwrap` | RFC 3394 sous une `Key16` ou une `Key32` ; clé à envelopper : multiple de 8 octets, au moins 16 ; la clé désenveloppée sort en `SecretBytes` ; contrôle d'intégrité faux : `Authentication` |
+| `tls::kx::X25519Secret` | clé X25519 éphémère : `random(&mut Generator)` seulement, sur le tas, effacée, ni `Clone` ni `Copy` ; `public_key()` ; `agree(self, pair)` la consomme et rend une `Key32`, refuse un pair de mauvaise longueur et un secret nul (`InvalidKey`) |
+| `tls::record::AeadAlgorithm` | `Aes128Gcm`, `Aes256Gcm`, `ChaCha20Poly1305` ; `key_len()` |
+| `tls::record::RecordSealer` | sens émis : clé, `iv`, prochain numéro ; `next_nonce()`, `nonce_for(numéro)` (le numéro attendu seulement), `seal(nonce, aad, en_place)` → étiquette ; ni `Clone` ni `Copy` |
+| `tls::record::RecordNonce` | `iv ⊕ numéro` ; naît du scelleur seulement, lié à lui, ni `Clone` ni `Copy`, consommé par `seal` |
+| `tls::record::RecordOpener` | sens reçu : `open(numéro, aad, en_place, étiquette)`, le numéro attendu seulement, avance après une étiquette juste seulement ; `Sequence` ou `Authentication` sinon |
+| `tls::hash::{hash, Transcript, Digest}` | SHA-256 et SHA-384 d'un tenant ou en flux, instantanés (`current`) ; `Digest` de 32 ou 48 octets |
+| `tls::hash::HmacKey` | clé de HMAC (tas, effacée) ; `sign(morceaux)`, `verify(morceaux, étiquette)` entière, à temps constant |
+| `tls::hash::Prk` | HKDF de RFC 5869 : `extract` (IKM vide refusée), `extract_from_zero_ikm` (le zéro du calendrier de TLS, nommé), `from_okm`, `expand(info, sortie)` (remise à zéro sur refus), `expand_to_secret`, `hmac` |
+| `tls::verify::verify_signature(schéma, clé, message, signature)` | vérification seulement : ECDSA P-256/P-384 (SEC1, DER strict), Ed25519 strict, RSA PKCS#1 v1.5 et PSS (`RSAPublicKey` DER, 2 048 à 8 192 bits, exposant impair ≥ 3) ; `InvalidKey` ou `Signature` |
 | `scrub_stack`, `SCRUB_BYTES` | réécrit 48 Kio de pile morte, après chaque opération qui touche un secret |
 | `CryptoError` | refus sans donnée : la nature, jamais le détail |
 
-Neuf primitives nues (`*_for_vectors`) rejouent les vecteurs publics
+Treize primitives nues (`*_for_vectors`) rejouent les vecteurs publics
 (ChaCha20-Poly1305 à nonce de 12 octets, XChaCha20-Poly1305 à nonce choisi,
 générateur à numéro choisi, HKDF-SHA-256, HKDF-SHA-512 brute, Argon2id
-complet, Ed25519 sans domaine en signature et en vérification, et depuis
-0.14.0 PBKDF2-HMAC-SHA1 de longueur quelconque et sans refus).
+complet, Ed25519 sans domaine en signature et en vérification, depuis
+0.14.0 PBKDF2-HMAC-SHA1 de longueur quelconque et sans refus, et depuis
+0.15.0 le scellement et l'ouverture d'un enregistrement à nonce choisi, la
+clé X25519 posée et HKDF de TLS de longueur quelconque).
 Depuis 0.4.0 (relecture I-4), elles sont **privées et n'existent qu'en
 construction de test** (`#[cfg(test)]`, module `src/vecteurs/`) : un client
 ne peut ni choisir un nonce, ni signer hors domaine, ni descendre sous les
-planchers d'Argon2id, ce que neuf tests `compile_fail` de `lib.rs` prouvent.
+planchers d'Argon2id, ni poser un nonce d'enregistrement ou une clé X25519,
+ce que treize tests `compile_fail` de `lib.rs` prouvent.
 Toutes rendent une erreur plutôt qu'une sortie mise à zéro (M-2).
 `Domain::new` prend un littéral dont la longueur est dans le type et refuse
 l'étiquette vide **à la compilation** ; `Domain::try_new` prend une tranche
@@ -125,6 +138,10 @@ Elles disparaîtront quand de vrais usages, TLS en tête, les remplaceront.
 | I14 | Une signature ne vaut que pour son domaine et son message | message encadré : `"onyx.sign.v1\0"` ‖ longueur de l'étiquette ‖ étiquette ‖ message ; aucune signature nue offerte | `domain_separated_sign_and_verify`, `domain_and_message_cannot_be_shifted`, cible `ed25519_verify` |
 | I15 | Toutes les moitiés d'une signature sont exigées | moitié post-quantique de type vide : toujours absente, et tout futur algorithme devra être traité partout | `match` exhaustif dans `verify_raw` ; `signing_is_deterministic_and_keys_round_trip` |
 | I16 | La clé secrète de signature est effacée | `zeroize` d'`ed25519-dalek`, `scrub_stack` après chaque usage | `cle_de_signature_effacee_a_la_liberation` |
+| I17 | Un nonce d'enregistrement TLS ne sert qu'une fois sous sa clé (0.15.0) | `iv ⊕ numéro` ; `RecordNonce` ne naît que de son `RecordSealer`, au numéro qui suit, sans retour en arrière ni retour à zéro ; consommé par `seal`, refusé par un autre scelleur | `compile_fail` (E0382, E0599) dans `tls::record`, `sequence_misuse_refused`, `sequence_never_wraps`, `rfc8448_client_finished_record`, mutants `tls` |
+| I18 | Un enregistrement n'est ouvert qu'à son numéro, et un refus ne fait pas avancer | `RecordOpener::open` : numéro attendu, avance après l'étiquette | `sequence_misuse_refused`, Wycheproof AES-GCM et ChaCha20-Poly1305 (chiffré intact sur refus) |
+| I19 | La clé X25519 ne sert qu'à un accord, et un pair ne peut pas imposer le secret (0.15.0) | `agree(self)` ; secret nul refusé | `compile_fail` (E0382) dans `tls::kx`, `x25519_low_order_points_refused`, Wycheproof X25519 (les 31 secrets nuls refusés, et eux seuls) |
+| I20 | Une clé RSA trop courte ou d'exposant pair n'est jamais employée (0.15.0) | `rsa_key` : 2 048 à 8 192 bits, avant toute vérification ; exposant impair ≥ 3 contrôlé par `rsa` à la lecture (le test le garde) | `rsa_key_policy`, mutants `tls` |
 
 ## 5. Modèle de menace d'une bibliothèque cryptographique
 
@@ -370,7 +387,13 @@ arrêtent `onyx-crypto` par `compile_error!` avec la marche à suivre ;
 `random` exige `chacha20_backend="soft"` depuis 0.8.0 (son générateur
 emploie ChaCha20, et un moteur vectoriel choisi à l'exécution n'a rien à
 faire sur une cible qui ne sauve pas ces registres) ; les autres familles
-n'exigent rien. `check.sh` vérifie chaque face : `random`, `aead` et `sign`
+n'exigent rien ; `legacy` exige les moteurs logiciels d'`aes` et de `sha1`
+(0.14.0), et `tls` ceux d'`aes`, de `polyval` (GHASH ; multiplication
+« ctmul » à temps constant, sans table), de `poly1305` et de `chacha20`
+(0.15.0), `curve25519-dalek` étant déjà exigé par `sign`, que `tls`
+active. *Limite* : `sha2` choisit lui aussi à l'exécution les instructions
+SHA du processeur ; aucune famille n'exige encore `sha2_backend="soft"`
+(écart antérieur à 0.15.0, à corriger). `check.sh` vérifie chaque face : `random`, `aead` et `sign`
 refusées sans leurs options (et avec les seules options d'une autre), par
 `cargo check`, qui n'appelle pas LLVM et ne déclenche donc pas le
 plantage ; `random`, `aead` et `sign` construites (`cargo build`, par LLVM)
@@ -393,6 +416,9 @@ chaîne.
 | `tests/vecteurs/wycheproof/hkdf_sha256_test.json`, `hkdf_sha512_test.json` | 86 et 83 vecteurs HKDF | idem |
 | `tests/ancien.rs` (0.14.0) | SHA-1 (dont le million de « a »), HMAC-SHA1, PBKDF2-HMAC-SHA1, AES-128 et AES-256 key wrap ; refus (étiquette tronquée, chaque bit, tailles) | FIPS 180-4, RFC 2202 (cas 1, 2, 3, 6, 7), RFC 6070, IEEE 802.11-2020 annexe J.4.2 (deux PSK, recoupées par OpenSSL), RFC 3394 § 4.1 et § 4.6 |
 | `tests/vecteurs/wycheproof/hmac_sha1_test.json`, `pbkdf2_hmacsha1_test.json`, `aes_wrap_test.json` (0.14.0) | 170, 64 et 165 vecteurs | Wycheproof, même révision |
+| `tests/tls.rs` (0.15.0) | SHA-256 et SHA-384, transcription, HMAC, calendrier de clés de TLS 1.3 (secret de départ, `derived`, secrets de poignée de main, clés et `iv` des deux sens, clé de `Finished`, secret maître), enregistrement `Finished` du client scellé et ouvert au bit près, refus (numéros, longueurs, étiquettes, clés RSA, Ed25519) | FIPS 180-4, RFC 4231 (cas 2), RFC 8448 § 3, RFC 8032 § 7.1 (TEST 2) |
+| `src/vecteurs/rfc.rs`, module `tls` (0.15.0) | X25519 : deux multiplications, Alice et Bob, ECDHE des deux côtés de RFC 8448 | RFC 7748 § 5.2 et § 6.1, RFC 8448 § 3 |
+| `tests/vecteurs/wycheproof/` : `aes_gcm`, `chacha20_poly1305`, `x25519`, `hmac_sha256`, `hmac_sha384`, `hkdf_sha384`, `ecdsa_secp256r1_sha256`, `ecdsa_secp384r1_sha384`, `ecdsa_secp384r1_sha256`, `rsa_signature_2048_sha256`, `_2048_sha384`, `_2048_sha512`, `_3072_sha384`, `_4096_sha512`, `rsa_pss_2048_sha256_mgf1_32`, `rsa_pss_2048_sha384_mgf1_48`, `rsa_pss_4096_sha512_mgf1_64` (0.15.0) | 4 772 vecteurs | Wycheproof, même révision |
 
 Le générateur appelle OpenSSL et la référence C : il n'est pas versé au
 dépôt (D28). Ses sorties le sont, avec les outils et leurs versions en tête
@@ -415,6 +441,14 @@ en silence, et le nombre lu égale le nombre annoncé par le fichier :
 | HMAC-SHA1 (étiquettes de 10 et 20 octets) | 66 | 104 (étiquette modifiée) : `Authentication` | 0 |
 | PBKDF2-HMAC-SHA1 (primitive nue : sorties de 16 à 65 octets, phrase vide, 16 777 216 tours) | 64 | 0 | 0 |
 | AES key wrap (clés de 128 et 256 bits) | 24 | 86 : 84 invalides (`Authentication` ou `Length`), plus les 2 « acceptables » | 55 : groupes à clé de 192 bits (Onyx n'offre que 128 et 256) |
+| AES-GCM (enregistrements, 0.15.0) | 79 : ouverture et scellement à nonce posé | 54 : `Authentication`, chiffré intact | 183 : nonces d'autre longueur que 12 octets ou clés de 192 bits, **valides compris** : TLS 1.3 n'en emploie pas, `RecordSealer` ne les porte pas |
+| ChaCha20-Poly1305 (enregistrements) | 256 | 60 | 9 : nonces d'autre longueur que 12 octets |
+| X25519 | 487 : le secret attendu, clés publiques non canoniques et sur la tordue comprises (« acceptables ») | 31 : les secrets nuls (`ZeroSharedSecret`, « acceptables ») refusés, `InvalidKey` | 0 |
+| HMAC-SHA-256, HMAC-SHA-384 (étiquettes de 16 octets et entières) | 66 et 66 | 108 et 108 | 0 ; une étiquette tronquée n'est jugée que par `sign` (`verify` exige l'étiquette entière, et la refuse) |
+| HKDF-SHA-256, HKDF-SHA-384 (de TLS) | 83 et 80 | 3 et 3 : `Length` | 0 |
+| ECDSA P-256/SHA-256, P-384/SHA-384, P-384/SHA-256 | 174, 194, 162 | 310, 310, 310 : `Signature` ou `InvalidKey` | 0 |
+| RSA PKCS#1 v1.5 (2 048 bits SHA-256/384/512, 3 072 SHA-384, 4 096 SHA-512) | 9, 7, 8, 7, 7 | 249, 250, 250, 251, 251 | 0 ; un « acceptable » par fichier (`MissingNull`), jugé l'un ou l'autre |
+| RSA-PSS (2 048 SHA-256 sel 32, 2 048 SHA-384 sel 48, 4 096 SHA-512 sel 64) | 63, 95, 132 | 45, 46, 47 | 0 |
 
 **Écart avec Wycheproof, voulu** : les 29 vecteurs Ed25519 « acceptables »
 (21 à clé `MixedOrderPublicKey`, 8 à clé `SmallOrderPublicKey`, signature
@@ -427,9 +461,14 @@ vecteurs. **Second écart, voulu (0.14.0)** : les 2 vecteurs AES key wrap
 « acceptables » (`ShortKey` : envelopper 8 octets) sont refusés (`Length`)
 dans les deux sens : la RFC 3394 exige au moins deux blocs de 64 bits
 (n ≥ 2), et Wycheproof note que certaines bibliothèques les refusent. Aucun
-autre écart. ChaCha20-Poly1305 à nonce de 12 octets n'est
-pas rejoué par Wycheproof : Onyx n'en offre pas l'ouverture (TLS, plus
-tard).
+**Troisième écart, voulu (0.15.0)** : les 31 vecteurs X25519
+« acceptables » dont le secret est nul sont refusés (`InvalidKey`) : RFC
+8446 § 7.4.2 l'exige (« MUST check »), et Wycheproof le permet ; les
+autres « acceptables » (clés publiques non canoniques ou sur la tordue)
+donnent le secret attendu, comme RFC 7748 § 5 le demande. Les nonces
+AES-GCM et ChaCha20-Poly1305 d'une autre longueur que 12 octets et AES-192
+sont hors du type, valides compris : ce n'est pas un refus d'une entrée
+juste de TLS, qui n'en a pas. Aucun autre écart.
 
 Sous Miri, un vecteur Wycheproof sur 25 seulement (l'interprète est des
 milliers de fois plus lent) ; les en-têtes et le décompte sont vérifiés en
@@ -445,6 +484,10 @@ entier.
 | `argon2` | 0.6.0 | aucun [S2] |
 | `hkdf`, `sha2`, `subtle`, `zeroize` | voir [dépendances](../dependencies.md) | aucun connu |
 | `sha1`, `hmac`, `pbkdf2`, `aes`, `aes-kw` (0.14.0) | voir [dépendances](../dependencies.md) | aucun connu à ces versions |
+| `aes-gcm`, `ghash`, `polyval` (0.15.0) | 0.11.1, 0.6.0, 0.7.3 | NCC Group, 2020, séries anciennes seulement [S5] |
+| `crypto-bigint` (0.15.0) | 0.7.12 | NCC Group, version ancienne ; « the implementation has diverged significantly since the last audit » (README) [S6] |
+| `rsa` (0.15.0) | 0.10.0 | 2019, version ancienne ; failles trouvées depuis, dont RUSTSEC-2023-0071 (« Marvin », opérations à clé privée), corrigées en 0.10 selon son README [S7] ; Onyx n'en appelle que la vérification |
+| `p256`, `p384`, `ecdsa`, `elliptic-curve` (0.15.0) | 0.14.0, 0.14.0, 0.17.1, 0.14.3 | aucun : « never been independently audited » (README de `p256`, `p384`, `ecdsa`) [S8] |
 
 Écart accepté le 2026-12-11 (question Q1 d'Obsidienne), compensé par la
 section 8 et le fuzzing. **Un audit d'Onyx et de ces crates est exigé avant
@@ -637,6 +680,46 @@ ChaCha20 (§7). *Écarté* : une fonctionnalité nommée d'après le client
 (`wpa2`) ; deux familles (`sha1`, `keywrap`), qui doubleraient encore les
 combinaisons de la porte pour un seul client ; AES-192 (aucun usage).
 
+### N12 — Les primitives de TLS 1.3, sans le protocole (0.15.0)
+
+TLS est le premier usage qui remplace les primitives nues annoncées en §3 :
+une pile TLS (le fournisseur `rustls` d'Onyx, puis `tourmaline-tls`) a
+besoin de ChaCha20-Poly1305 et d'AES-GCM à nonce de 12 octets, de HKDF
+sans encadrement, de HMAC entier, de X25519, et de vérifier des
+signatures que Silex ne produira jamais (certificats du monde). Ils entrent
+sous une seule fonctionnalité, `tls`, en quatre modules. Les choix :
+
+- **Nonce dérivé, pas tiré** : TLS 1.3 fixe le nonce à `iv ⊕ numéro`
+  (RFC 8446 § 5.3). Le type `RecordNonce` porte cette règle : il ne naît
+  que du scelleur, au numéro qui suit ; `nonce_for(numéro)` existe pour une
+  pile qui compte elle-même (`rustls`) mais n'accepte que le numéro
+  attendu. L'unicité tient donc à la construction comme pour `aead::Nonce`
+  (I1), par un autre chemin (I17). Le lien au scelleur est un numéro de
+  processus (compteur atomique) : un nonce d'un autre scelleur est refusé à
+  l'exécution, faute de pouvoir l'être à la compilation sans durée de vie
+  qui gênerait toute pile.
+- **HKDF sans domaine** : le calendrier de clés de TLS fixe ses étiquettes
+  (`HkdfLabel`) ; l'encadrement de `hkdf_sha512` (N8, N10) le casserait.
+  La séparation vient du protocole. L'extraction à IKM nulle, que TLS
+  emploie deux fois, a son nom (`extract_from_zero_ikm`) ; `extract`
+  garde le refus d'une IKM vide (N10).
+- **Vérification seulement** : ECDSA et RSA n'entrent que pour lire des
+  certificats et des `CertificateVerify` ; aucune signature ni aucun
+  déchiffrement n'est offert, ce qui écarte le canal temporel de `rsa`
+  (opérations à clé privée). RSA est borné à 2 048–8 192 bits (sous
+  2 048, plus rien n'est protégé ; au-delà de 8 192, le coût d'une
+  vérification devient une arme), exposant impair d'au moins 3. Ed25519
+  passe par la vérification stricte de `sign` (N3), sans domaine : le
+  message est celui du protocole.
+- **Secret X25519 nul refusé**, comme RFC 8446 § 7.4.2 l'exige ; clé
+  éphémère consommée par l'accord.
+- **Grès** (bibliothèque partagée de Silex) n'a pas de primitive à offrir :
+  rien n'en est tiré.
+
+*Écarté* : AES-CCM et les suites à étiquette courte (aucun usage) ;
+P-521 ; X448 ; RSA de signature ; une fonctionnalité par primitive (la
+porte jouerait 2¹² combinaisons pour un seul usage).
+
 ## Sources
 
 Consultées le 2026-12-11.
@@ -657,11 +740,22 @@ Consultées le 2026-12-11.
   2017-07-23 : <https://blog.cr.yp.to/20170723-random.html> ; OpenBSD,
   `arc4random.c` (`_rs_stir`, `_rs_rekey`) ; NIST SP 800-90B, §4.4
   (contrôles de répétition et de proportion).
+- [S5] RustCrypto, `aes-gcm`, `ghash` et `polyval`, README (audit de NCC
+  Group financé par MobileCoin, rapport public du 2020-02-26), lus dans les
+  sources publiées des versions employées (0.11.1, 0.6.0, 0.7.3), le
+  2026-12-19.
+- [S6] RustCrypto, `crypto-bigint` 0.7.12, README (audit de NCC Group
+  financé par Entropy), lu le 2026-12-19.
+- [S7] RustCrypto, `rsa` 0.10.0, README, « Security Warning » (audit de
+  2019 financé par l'OTF ; RUSTSEC-2023-0071), lu le 2026-12-19.
+- [S8] RustCrypto, `p256` 0.14.0, `p384` 0.14.0 et `ecdsa` 0.17.1, README,
+  « Security Warning », lus le 2026-12-19.
 - K. Chalkias, F. Garillot, V. Nikolaenko, *Taming the many EdDSAs*, SSR
   2020.
 - RFC 8439, RFC 5869, RFC 9106, RFC 8032, draft-irtf-cfrg-xchacha-03,
   FIPS 180-4 ; et depuis 0.14.0 RFC 2104, RFC 2202, RFC 8018, RFC 6070,
-  RFC 3394, IEEE 802.11-2020 annexe J.4.
+  RFC 3394, IEEE 802.11-2020 annexe J.4 ; et depuis 0.15.0 RFC 8446,
+  RFC 8448, RFC 7748, RFC 4231, RFC 8017, SP 800-38D, FIPS 186-5.
 - Wycheproof (C2SP), `testvectors_v1/`, révision
   `c0cfeee0654850a5f407628a00381e6e685227cd` :
   <https://github.com/C2SP/wycheproof>

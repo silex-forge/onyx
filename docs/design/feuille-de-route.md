@@ -16,10 +16,11 @@ chaque nouvelle famille arrive sous sa propre fonctionnalité Cargo.
 | 0.4.0 à 0.7.1 (**fait**) | tous | corrections de la relecture `onyx-review-1`, toutes : HKDF encadrée (rupture des octets, 0.4.0), préfixe des signatures, primitives nues privées, `Domain::try_new` ; mémoire d'Argon2id effacée et `KdfPolicy` (0.5.0) ; tests de santé de l'aléa (0.6.0) ; secrets sur le tas et pile morte mesurée dans les deux profils (0.7.0) ; fuzzing structuré, contrôle « aucun C » positif, garde UEFI (0.7.1) |
 | 0.8.0 à 0.13.0 (**fait**) | tous | corrections de la seconde relecture `onyx-review-2` : générateur déterministe interne, `EntropySource` (0.8.0) ; paramètres d'Argon2id bornés par construction, 256 Mio, 4 passes, 4 voies (0.9.0) ; stricteté des signatures prouvée (0.10.0) ; sel de HKDF encadré, rupture des octets (0.11.0) ; mécanisme unique d'effacement de la pile, zone de 48 Kio mesurée (0.12.0) ; contrôle « aucun C » sur les crates locales, Miri exécutés et ignorés comptés à part, essai de la porte à vrais mutants, mutants de la porte (0.13.0) |
 | 0.14.0 (**fait**) | Tourmaline (WPA2) | `legacy` : SHA-1, HMAC-SHA1, PBKDF2-HMAC-SHA1, AES key wrap, chaque appel nommant son protocole (conception N11) |
+| 0.15.0 (**fait**) | Tourmaline (`tourmaline-tls`), Géode | `tls` : X25519, AES-128-GCM, AES-256-GCM et ChaCha20-Poly1305 à nonce dérivé du numéro d'enregistrement, SHA-256 et SHA-384, HMAC, HKDF, vérification ECDSA P-256 et P-384, Ed25519, RSA PKCS#1 v1.5 et RSA-PSS (conception N12) |
+| 0.16.0 | Tourmaline, Géode | `onyx-rustls` : fournisseur cryptographique de `rustls` qui n'expose que les primitives d'Onyx, certificats par `rustls-webpki` |
 | après les corrections | Ardoise | chiffrement par étendue sur place, étiquette à part, nonce aléatoire rangé dans le pointeur (**décidé**, §3) |
 | ensuite | comptes (`accountd`), `vaultd` | hachage de mot de passe stockable ; dérivation de longueur choisie ; enveloppe de clé |
 | à proposer | Ardoise | chiffrement des noms de fichiers (§3.2, construction à choisir) |
-| plus tard | TLS (Géode, étape 7) | X25519, AES-GCM, ChaCha20-Poly1305 à 12 octets, HKDF-SHA-256 et SHA-384, vérification P-256 |
 | plus tard | SSH (agent d'Obsidienne, client) | signature `ssh-ed25519`, format de clé OpenSSH |
 | dès qu'un second dépôt en a besoin | tous | générateur de test déterministe sous une fonctionnalité `test-utils`, refusée en production |
 

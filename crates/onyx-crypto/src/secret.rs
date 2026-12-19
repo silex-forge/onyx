@@ -48,7 +48,8 @@ impl Key32 {
         feature = "kdf",
         feature = "legacy",
         feature = "password",
-        feature = "random"
+        feature = "random",
+        feature = "tls"
     ))]
     pub(crate) fn zeroed() -> Self {
         Self(Box::new([0; 32]))
@@ -74,7 +75,12 @@ impl Key32 {
 
     /// Zone modifiable, pour qu'une dérivation écrive directement dans la
     /// clé (aucune copie intermédiaire).
-    #[cfg(any(feature = "kdf", feature = "legacy", feature = "password"))]
+    #[cfg(any(
+        feature = "kdf",
+        feature = "legacy",
+        feature = "password",
+        feature = "tls"
+    ))]
     pub(crate) fn bytes_mut(&mut self) -> &mut [u8; 32] {
         &mut self.0
     }
@@ -223,7 +229,8 @@ pub fn scrub_stack() {
         feature = "legacy",
         feature = "password",
         feature = "random",
-        feature = "sign"
+        feature = "sign",
+        feature = "tls"
     )),
     allow(dead_code)
 )]
@@ -242,7 +249,8 @@ pub(crate) fn scrubbed<T>(work: impl FnOnce() -> T) -> T {
         feature = "legacy",
         feature = "password",
         feature = "random",
-        feature = "sign"
+        feature = "sign",
+        feature = "tls"
     )),
     allow(dead_code)
 )]

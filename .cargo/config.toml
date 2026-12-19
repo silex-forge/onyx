@@ -12,6 +12,8 @@ rustflags = [
     # AES (« fixslice », sans table) et SHA-1 logiciels : `legacy`.
     "--cfg", 'aes_backend="soft"',
     "--cfg", 'sha1_backend="soft"',
+    # GHASH (POLYVAL) logiciel, multiplication à temps constant : `tls`.
+    "--cfg", 'polyval_backend="soft"',
 ]
 # Cargo ne transmet pas ce fichier aux clients d'Onyx : chacun doit poser
 # les mêmes options, sans quoi `onyx-crypto` refuse de se construire sur

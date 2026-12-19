@@ -443,3 +443,390 @@ mod legacy {
         }
     }
 }
+
+#[cfg(feature = "tls")]
+mod tls {
+    use super::super::prelude::*;
+    use super::{Tally, cases, hex, load};
+    use crate::CryptoError;
+    use crate::tls::hash::{HashAlgorithm, HmacKey, hkdf_for_vectors};
+    use crate::tls::kx::X25519Secret;
+    use crate::tls::record::{AeadAlgorithm, NONCE_LEN, RecordOpener, RecordSealer, TAG_LEN};
+    use crate::tls::verify::{SignatureScheme, verify_signature};
+
+    macro_rules! file {
+        ($name:literal) => {
+            include_str!(concat!(
+                "../../../../tests/vecteurs/wycheproof/",
+                $name,
+                "_test.json"
+            ))
+        };
+    }
+
+    /// Valide ⇔ `true`, invalide ⇔ `false` ; « acceptable » ⇔ `None`.
+    fn verdict(test: &super::json::Value) -> Option<bool> {
+        match test.get("result").str() {
+            "valid" => Some(true),
+            "invalid" => Some(false),
+            "acceptable" => None,
+            other => panic!("résultat {other}"),
+        }
+    }
+
+    /// AEAD des enregistrements. TLS 1.3 n'emploie que des nonces de 12
+    /// octets et des clés AES de 16 ou 32 : les autres vecteurs (nonces de
+    /// 0 à 256 octets, AES-192) sont hors du type et comptés à part, quel
+    /// que soit leur verdict. Valides : le scellement à nonce posé
+    /// (construction de test) rend le chiffré et l'étiquette, l'ouverture
+    /// rend le clair. Invalides : `Authentication`, chiffré intact.
+    fn judge_aead(text: &str, algorithm: &str, pick: fn(usize) -> Option<AeadAlgorithm>) -> Tally {
+        let doc = load(text, algorithm, "aead_test_schema_v1.json");
+        let mut tally = Tally::default();
+        for (group, test) in cases(&doc) {
+            let id = test.get("tcId").u64();
+            assert_eq!(group.get("tagSize").u64(), 128);
+            let key = hex(test.get("key").str());
+            let iv = hex(test.get("iv").str());
+            let (Some(aead), Ok(nonce)) =
+                (pick(key.len()), <[u8; NONCE_LEN]>::try_from(iv.as_slice()))
+            else {
+                tally.unrepresentable += 1;
+                continue;
+            };
+            let aad = hex(test.get("aad").str());
+            let msg = hex(test.get("msg").str());
+            let ct = hex(test.get("ct").str());
+            let tag: [u8; TAG_LEN] = hex(test.get("tag").str()).try_into().unwrap();
+            let mut buffer = ct.clone();
+            let opened =
+                RecordOpener::open_for_vectors(aead, &key, &nonce, &aad, &mut buffer, &tag);
+            if verdict(test).unwrap() {
+                opened.unwrap();
+                assert_eq!(buffer, msg, "vecteur {id}");
+                let mut sealed = msg.clone();
+                let got =
+                    RecordSealer::seal_for_vectors(aead, &key, &nonce, &aad, &mut sealed).unwrap();
+                assert_eq!((sealed, got), (ct, tag), "vecteur {id}");
+                tally.accepted += 1;
+            } else {
+                assert_eq!(opened, Err(CryptoError::Authentication), "vecteur {id}");
+                assert_eq!(buffer, ct, "vecteur {id} : chiffré touché");
+                tally.refused += 1;
+            }
+        }
+        tally
+    }
+
+    #[test]
+    fn aes_gcm_every_vector_judged() {
+        let tally = judge_aead(file!("aes_gcm"), "AES-GCM", |len| match len {
+            16 => Some(AeadAlgorithm::Aes128Gcm),
+            32 => Some(AeadAlgorithm::Aes256Gcm),
+            _ => None,
+        });
+        if !cfg!(miri) {
+            assert_eq!(
+                tally,
+                Tally {
+                    accepted: 79,
+                    refused: 54,
+                    unrepresentable: 183
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn chacha20_poly1305_every_vector_judged() {
+        let tally = judge_aead(file!("chacha20_poly1305"), "CHACHA20-POLY1305", |len| {
+            (len == 32).then_some(AeadAlgorithm::ChaCha20Poly1305)
+        });
+        if !cfg!(miri) {
+            assert_eq!(
+                tally,
+                Tally {
+                    accepted: 256,
+                    refused: 60,
+                    unrepresentable: 9
+                }
+            );
+        }
+    }
+
+    /// X25519. Valides : le secret attendu. Acceptables : le secret attendu
+    /// (clé publique non canonique ou sur la tordue, réduite comme RFC 7748
+    /// le veut), sauf secret nul, refusé (`InvalidKey`, RFC 8446 § 7.4.2) —
+    /// et seulement lui.
+    #[test]
+    fn x25519_every_vector_judged() {
+        let doc = load(file!("x25519"), "XDH", "xdh_comp_schema_v1.json");
+        let mut tally = Tally::default();
+        for (group, test) in cases(&doc) {
+            assert_eq!(group.get("curve").str(), "curve25519");
+            let id = test.get("tcId").u64();
+            let private: [u8; 32] = hex(test.get("private").str()).try_into().unwrap();
+            let shared = hex(test.get("shared").str());
+            let got =
+                X25519Secret::from_bytes_for_vectors(private).agree(&hex(test.get("public").str()));
+            if shared.iter().all(|b| *b == 0) {
+                assert_eq!(verdict(test), None, "vecteur {id}");
+                assert_eq!(got.err(), Some(CryptoError::InvalidKey), "vecteur {id}");
+                tally.refused += 1;
+            } else {
+                assert_eq!(got.unwrap().expose().as_slice(), shared, "vecteur {id}");
+                tally.accepted += 1;
+            }
+        }
+        if !cfg!(miri) {
+            assert_eq!(
+                tally,
+                Tally {
+                    accepted: 487,
+                    refused: 31,
+                    unrepresentable: 0
+                }
+            );
+        }
+    }
+
+    /// HMAC. Valides : l'étiquette est le début de `sign` ; entière,
+    /// `verify` l'accepte. Invalides : `sign` diffère ; entière, `verify`
+    /// refuse. Une étiquette tronquée n'est pas offerte par `verify` (TLS
+    /// n'en emploie pas) : elle n'est jugée que par `sign`.
+    fn judge_hmac(text: &str, algorithm: &str, hash: HashAlgorithm) -> Tally {
+        let doc = load(text, algorithm, "mac_test_schema_v1.json");
+        let mut tally = Tally::default();
+        for (_, test) in cases(&doc) {
+            let id = test.get("tcId").u64();
+            let key = HmacKey::new(hash, &hex(test.get("key").str()));
+            let msg = hex(test.get("msg").str());
+            let tag = hex(test.get("tag").str());
+            let sign = key.sign(&[&msg]);
+            let prefix = sign.as_bytes().starts_with(&tag);
+            let verified = key.verify(&[&msg], &tag);
+            let valid = verdict(test).unwrap();
+            assert_eq!(prefix, valid, "vecteur {id}");
+            if tag.len() == hash.output_len() {
+                assert_eq!(verified.is_ok(), valid, "vecteur {id}");
+            } else {
+                assert_eq!(verified, Err(CryptoError::Authentication), "vecteur {id}");
+            }
+            if valid {
+                tally.accepted += 1;
+            } else {
+                tally.refused += 1;
+            }
+        }
+        tally
+    }
+
+    #[test]
+    fn hmac_sha256_every_vector_judged() {
+        let tally = judge_hmac(file!("hmac_sha256"), "HMACSHA256", HashAlgorithm::Sha256);
+        if !cfg!(miri) {
+            assert_eq!((tally.accepted, tally.refused), (66, 108));
+        }
+    }
+
+    #[test]
+    fn hmac_sha384_every_vector_judged() {
+        let tally = judge_hmac(file!("hmac_sha384"), "HMACSHA384", HashAlgorithm::Sha384);
+        if !cfg!(miri) {
+            assert_eq!((tally.accepted, tally.refused), (66, 108));
+        }
+    }
+
+    /// HKDF de RFC 5869, telle que TLS l'emploie (extraction puis
+    /// expansion). Invalides : longueur au-delà de 255 blocs, `Length`.
+    fn judge_hkdf(text: &str, algorithm: &str, hash: HashAlgorithm) -> Tally {
+        let doc = load(text, algorithm, "hkdf_test_schema_v1.json");
+        let mut tally = Tally::default();
+        for (_, test) in cases(&doc) {
+            let id = test.get("tcId").u64();
+            let mut out = vec![0u8; usize::try_from(test.get("size").u64()).unwrap()];
+            let result = hkdf_for_vectors(
+                hash,
+                &hex(test.get("salt").str()),
+                &hex(test.get("ikm").str()),
+                &hex(test.get("info").str()),
+                &mut out,
+            );
+            if verdict(test).unwrap() {
+                result.unwrap();
+                assert_eq!(out, hex(test.get("okm").str()), "vecteur {id}");
+                tally.accepted += 1;
+            } else {
+                assert_eq!(result, Err(CryptoError::Length), "vecteur {id}");
+                tally.refused += 1;
+            }
+        }
+        tally
+    }
+
+    #[test]
+    fn hkdf_sha256_every_vector_judged() {
+        let tally = judge_hkdf(file!("hkdf_sha256"), "HKDF-SHA-256", HashAlgorithm::Sha256);
+        if !cfg!(miri) {
+            assert_eq!((tally.accepted, tally.refused), (83, 3));
+        }
+    }
+
+    #[test]
+    fn hkdf_sha384_every_vector_judged() {
+        let tally = judge_hkdf(file!("hkdf_sha384"), "HKDF-SHA-384", HashAlgorithm::Sha384);
+        if !cfg!(miri) {
+            assert_eq!((tally.accepted, tally.refused), (80, 3));
+        }
+    }
+
+    /// Signatures. Valides : acceptées. Invalides : refusées
+    /// (`Signature`, ou `InvalidKey` pour une clé que la politique refuse).
+    /// Acceptables : l'un ou l'autre, compté à part.
+    fn judge_signatures(
+        text: &str,
+        algorithm: &str,
+        schema: &str,
+        scheme: SignatureScheme,
+        key: fn(&super::json::Value) -> Vec<u8>,
+    ) -> (Tally, usize) {
+        let doc = load(text, algorithm, schema);
+        let mut tally = Tally::default();
+        let mut acceptable = 0;
+        for (group, test) in cases(&doc) {
+            let id = test.get("tcId").u64();
+            let got = verify_signature(
+                scheme,
+                &key(group),
+                &hex(test.get("msg").str()),
+                &hex(test.get("sig").str()),
+            );
+            match verdict(test) {
+                Some(true) => {
+                    assert_eq!(got, Ok(()), "vecteur {id}");
+                    tally.accepted += 1;
+                }
+                Some(false) => {
+                    assert!(
+                        matches!(got, Err(CryptoError::Signature | CryptoError::InvalidKey)),
+                        "vecteur {id} : {got:?}"
+                    );
+                    tally.refused += 1;
+                }
+                None => acceptable += 1,
+            }
+        }
+        (tally, acceptable)
+    }
+
+    fn ecdsa_key(group: &super::json::Value) -> Vec<u8> {
+        hex(group.get("publicKey").get("uncompressed").str())
+    }
+
+    fn rsa_key(group: &super::json::Value) -> Vec<u8> {
+        hex(group.get("publicKeyAsn").str())
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "raison écrite dans scripts/miri-ignores.txt")]
+    fn ecdsa_every_vector_judged() {
+        const SCHEMA: &str = "ecdsa_verify_schema_v1.json";
+        for (text, scheme, expected) in [
+            (
+                file!("ecdsa_secp256r1_sha256"),
+                SignatureScheme::EcdsaP256Sha256,
+                (174, 310),
+            ),
+            (
+                file!("ecdsa_secp384r1_sha384"),
+                SignatureScheme::EcdsaP384Sha384,
+                (194, 310),
+            ),
+            (
+                file!("ecdsa_secp384r1_sha256"),
+                SignatureScheme::EcdsaP384Sha256,
+                (162, 310),
+            ),
+        ] {
+            let (tally, acceptable) = judge_signatures(text, "ECDSA", SCHEMA, scheme, ecdsa_key);
+            if !cfg!(miri) {
+                assert_eq!(
+                    (tally.accepted, tally.refused, acceptable),
+                    (expected.0, expected.1, 0)
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "raison écrite dans scripts/miri-ignores.txt")]
+    fn rsa_pkcs1_every_vector_judged() {
+        const SCHEMA: &str = "rsassa_pkcs1_verify_schema_v1.json";
+        for (text, scheme, expected) in [
+            (
+                file!("rsa_signature_2048_sha256"),
+                SignatureScheme::RsaPkcs1Sha256,
+                (9, 249),
+            ),
+            (
+                file!("rsa_signature_2048_sha384"),
+                SignatureScheme::RsaPkcs1Sha384,
+                (7, 250),
+            ),
+            (
+                file!("rsa_signature_2048_sha512"),
+                SignatureScheme::RsaPkcs1Sha512,
+                (8, 250),
+            ),
+            (
+                file!("rsa_signature_3072_sha384"),
+                SignatureScheme::RsaPkcs1Sha384,
+                (7, 251),
+            ),
+            (
+                file!("rsa_signature_4096_sha512"),
+                SignatureScheme::RsaPkcs1Sha512,
+                (7, 251),
+            ),
+        ] {
+            let (tally, acceptable) =
+                judge_signatures(text, "RSASSA-PKCS1-v1_5", SCHEMA, scheme, rsa_key);
+            if !cfg!(miri) {
+                assert_eq!(
+                    (tally.accepted, tally.refused, acceptable),
+                    (expected.0, expected.1, 1)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rsa_pss_every_vector_judged() {
+        const SCHEMA: &str = "rsassa_pss_verify_schema_v1.json";
+        for (text, scheme, expected) in [
+            (
+                file!("rsa_pss_2048_sha256_mgf1_32"),
+                SignatureScheme::RsaPssSha256,
+                (63, 45),
+            ),
+            (
+                file!("rsa_pss_2048_sha384_mgf1_48"),
+                SignatureScheme::RsaPssSha384,
+                (95, 46),
+            ),
+            (
+                file!("rsa_pss_4096_sha512_mgf1_64"),
+                SignatureScheme::RsaPssSha512,
+                (132, 47),
+            ),
+        ] {
+            let (tally, acceptable) = judge_signatures(text, "RSASSA-PSS", SCHEMA, scheme, rsa_key);
+            if !cfg!(miri) {
+                assert_eq!(
+                    (tally.accepted, tally.refused, acceptable),
+                    (expected.0, expected.1, 0)
+                );
+            }
+        }
+    }
+}

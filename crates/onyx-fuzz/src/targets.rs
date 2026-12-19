@@ -14,6 +14,12 @@
 //! - une clé enveloppée (AES key wrap) n'est rendue que si l'enveloppe et
 //!   la clé de chiffrement de clé sont restées identiques, et elle est
 //!   alors exacte ;
+//! - un enregistrement TLS n'est ouvert qu'à son numéro, sous sa clé, son
+//!   `iv` et ses données associées, intact, et il rend alors le clair
+//!   exact ; un refus ne fait pas avancer l'ouvreur ;
+//! - une signature de TLS n'est acceptée qu'intacte, et des octets
+//!   quelconques donnés comme clé ou signature ECDSA ou RSA sont refusés
+//!   sans panique ;
 //! - aucun cas ne panique.
 
 use curve25519_dalek::constants::{ED25519_BASEPOINT_POINT, EIGHT_TORSION};
@@ -23,6 +29,8 @@ use curve25519_dalek::traits::IsIdentity;
 use hkdf::Hkdf;
 use onyx_crypto::legacy::{self, Protocol};
 use onyx_crypto::sign::{self, PublicKey, Signature, SigningKey};
+use onyx_crypto::tls::record::{AeadAlgorithm, RecordOpener, RecordSealer, TAG_LEN};
+use onyx_crypto::tls::verify::{SignatureScheme, verify_signature};
 use onyx_crypto::{
     CryptoError, Domain, EntropySource, Generator, KdfParams, Key16, Key32, RandomError, aead,
     digest, hkdf_sha512,
@@ -55,6 +63,8 @@ pub const TARGETS: &[(&str, Target)] = &[
     ("ed25519_key", ed25519_key),
     ("sha256_stream", sha256_stream),
     ("legacy_keywrap", legacy_keywrap),
+    ("tls_record", tls_record),
+    ("tls_signature", tls_signature),
 ];
 
 /// Source d'entropie du banc : des octets de la graine du cas (vecteurs de
@@ -593,6 +603,210 @@ fn legacy_keywrap(rng: &mut Rng) -> Result<Verdict, String> {
         }
     }
 }
+
+/// Suites d'enregistrement de TLS 1.3.
+const SUITES: &[AeadAlgorithm] = &[
+    AeadAlgorithm::Aes128Gcm,
+    AeadAlgorithm::Aes256Gcm,
+    AeadAlgorithm::ChaCha20Poly1305,
+];
+
+/// Scelle de un à trois enregistrements à la suite, ouvre les premiers
+/// intacts, puis le dernier, après avoir changé (ou non) le chiffré,
+/// l'étiquette, les données associées, le numéro, la clé ou l'`iv`.
+fn tls_record(rng: &mut Rng) -> Result<Verdict, String> {
+    let suite = rng.pick(SUITES, AeadAlgorithm::ChaCha20Poly1305);
+    let key = rng.bytes(suite.key_len());
+    let iv: [u8; 12] = fixed(&rng.bytes(12));
+    let mut sealer = RecordSealer::new(suite, &key, &iv).map_err(|e| format!("{e:?}"))?;
+    let count = rng.index(3).saturating_add(1);
+    let mut records = Vec::new();
+    for _ in 0..count {
+        let aad_len = rng.index(16);
+        let aad = rng.bytes(aad_len);
+        let plain_len = if rng.one_in(8) { 0 } else { rng.index(300) };
+        let plain = rng.bytes(plain_len);
+        let mut body = plain.clone();
+        let nonce = sealer.next_nonce().map_err(|e| format!("{e:?}"))?;
+        let tag = sealer
+            .seal(nonce, &aad, &mut body)
+            .map_err(|e| format!("scellement : {e:?}"))?;
+        records.push((aad, plain, body, tag));
+    }
+    let (mut key2, mut iv2) = (key.clone(), iv);
+    let mut last = records.pop().ok_or("aucun enregistrement")?;
+    let original = last.clone();
+    let mut seq = u64::try_from(records.len()).map_err(|e| e.to_string())?;
+    match rng.below(8) {
+        0 => mutate(rng, &mut last.2),
+        1 => {
+            let mut tag = last.3.to_vec();
+            mutate(rng, &mut tag);
+            last.3 = fixed(&tag);
+        }
+        2 => mutate(rng, &mut last.0),
+        3 => {
+            seq = if rng.one_in(2) {
+                seq.wrapping_add(1)
+            } else {
+                seq.wrapping_sub(1)
+            }
+        }
+        4 => mutate(rng, &mut key2),
+        5 => {
+            if let Some(byte) = iv2.get_mut(rng.index(12)) {
+                *byte ^= 1u8.rotate_left(u32::from(rng.byte()));
+            }
+        }
+        _ => {}
+    }
+    let key2: Vec<u8> = if key2.len() == key.len() {
+        key2
+    } else {
+        key.clone()
+    };
+    let mut opener = RecordOpener::new(suite, &key2, &iv2).map_err(|e| format!("{e:?}"))?;
+    let intact_key = key2 == key && iv2 == iv;
+    for (n, (aad, plain, body, tag)) in records.iter().enumerate() {
+        let mut buffer = body.clone();
+        let opened = opener.open(
+            u64::try_from(n).map_err(|e| e.to_string())?,
+            aad,
+            &mut buffer,
+            tag,
+        );
+        match (opened, intact_key) {
+            (Ok(()), true) if buffer == *plain => {}
+            (Err(CryptoError::Authentication), false) => {
+                return Ok(Verdict::Refused("Authentication".into()));
+            }
+            (other, _) => return Err(format!("enregistrement {n} : {other:?}")),
+        }
+    }
+    let before = opener.next_seq();
+    let (aad, plain, body, tag) = &last;
+    let mut buffer = body.clone();
+    let unchanged = intact_key && last == original && seq == before;
+    let opened = opener.open(seq, aad, &mut buffer, tag);
+    match (opened, unchanged) {
+        (Ok(()), true) if buffer == *plain && opener.next_seq() == before.wrapping_add(1) => {
+            Ok(Verdict::Accepted)
+        }
+        (Ok(()), _) => Err(format!(
+            "enregistrement changé ouvert ou mal rendu ({unchanged})"
+        )),
+        (Err(e @ (CryptoError::Authentication | CryptoError::Sequence)), false) => {
+            if opener.next_seq() != before {
+                return Err("l'ouvreur a avancé sur un refus".into());
+            }
+            if buffer != *body {
+                return Err("chiffré touché par un refus".into());
+            }
+            let expected = if seq == before {
+                CryptoError::Authentication
+            } else {
+                CryptoError::Sequence
+            };
+            if e == expected {
+                Ok(Verdict::Refused(format!("{e:?}")))
+            } else {
+                Err(format!("refus {e:?}, attendu {expected:?}"))
+            }
+        }
+        (Err(e), _) => Err(format!("refus inattendu : {e:?} (intact : {unchanged})")),
+    }
+}
+
+/// Schémas ECDSA et RSA de TLS.
+const OTHER_SCHEMES: &[SignatureScheme] = &[
+    SignatureScheme::EcdsaP256Sha256,
+    SignatureScheme::EcdsaP256Sha384,
+    SignatureScheme::EcdsaP384Sha256,
+    SignatureScheme::EcdsaP384Sha384,
+    SignatureScheme::RsaPkcs1Sha256,
+    SignatureScheme::RsaPkcs1Sha384,
+    SignatureScheme::RsaPkcs1Sha512,
+    SignatureScheme::RsaPssSha256,
+    SignatureScheme::RsaPssSha384,
+    SignatureScheme::RsaPssSha512,
+];
+
+/// Ed25519 par `verify_signature` : une signature (du message encadré de
+/// `sign`, que TLS verrait tel quel) n'est acceptée qu'intacte. ECDSA et
+/// RSA : des octets quelconques, ou une clé de la bonne forme et une
+/// signature quelconque, sont refusés sans panique.
+fn tls_signature(rng: &mut Rng) -> Result<Verdict, String> {
+    if rng.one_in(3) {
+        let scheme = rng.pick(OTHER_SCHEMES, SignatureScheme::EcdsaP256Sha256);
+        let mut key = match rng.below(3) {
+            // Point P-256 valide (la base), à muter.
+            0 => {
+                let mut k = vec![0x04];
+                k.extend_from_slice(&P256_BASE_X);
+                k.extend_from_slice(&P256_BASE_Y);
+                k
+            }
+            _ => {
+                let len = rng.index(600);
+                rng.bytes(len)
+            }
+        };
+        if rng.one_in(2) {
+            mutate(rng, &mut key);
+        }
+        let sig_len = rng.index(600);
+        let signature = rng.bytes(sig_len);
+        let len = rng.index(64);
+        let message = rng.bytes(len);
+        return match verify_signature(scheme, &key, &message, &signature) {
+            Ok(()) => Err(format!("{scheme:?} : signature quelconque acceptée")),
+            Err(e @ (CryptoError::InvalidKey | CryptoError::Signature)) => {
+                Ok(Verdict::Refused(format!("{e:?}")))
+            }
+            Err(e) => Err(format!("{scheme:?} : refus {e:?}")),
+        };
+    }
+    let seed: [u8; 32] = fixed(&rng.bytes(32));
+    let signer = SigningKey::from_seed(&Key32::from_bytes(seed));
+    let public = signer.public_key().ed25519();
+    let len = rng.index(200);
+    let message = rng.bytes(len);
+    let label = rng.pick(LABELS, b"onyx.fuzz.v1");
+    let signed = sign::signed_message(&domain(label)?, &message);
+    let signature = *signer.sign(&domain(label)?, &message).ed25519();
+    let (mut k2, mut m2, mut s2) = (public.to_vec(), signed.clone(), signature.to_vec());
+    match rng.below(4) {
+        0 => mutate(rng, &mut s2),
+        1 => mutate(rng, &mut m2),
+        2 => mutate(rng, &mut k2),
+        _ => {}
+    }
+    let unchanged = k2 == public && m2 == signed && s2 == signature;
+    match (
+        verify_signature(SignatureScheme::Ed25519, &k2, &m2, &s2),
+        unchanged,
+    ) {
+        (Ok(()), true) => Ok(Verdict::Accepted),
+        (Ok(()), false) => Err("signature Ed25519 changée acceptée".into()),
+        (Err(e @ (CryptoError::InvalidKey | CryptoError::Signature)), false) => {
+            Ok(Verdict::Refused(format!("{e:?}")))
+        }
+        (Err(e), _) => Err(format!("Ed25519 : refus {e:?} (intacte : {unchanged})")),
+    }
+}
+
+/// Point de base de P-256 (SEC 2, § 2.4.2), coordonnées publiques.
+const P256_BASE_X: [u8; 32] = [
+    0x6b, 0x17, 0xd1, 0xf2, 0xe1, 0x2c, 0x42, 0x47, 0xf8, 0xbc, 0xe6, 0xe5, 0x63, 0xa4, 0x40, 0xf2,
+    0x77, 0x03, 0x7d, 0x81, 0x2d, 0xeb, 0x33, 0xa0, 0xf4, 0xa1, 0x39, 0x45, 0xd8, 0x98, 0xc2, 0x96,
+];
+const P256_BASE_Y: [u8; 32] = [
+    0x4f, 0xe3, 0x42, 0xe2, 0xfe, 0x1a, 0x7f, 0x9b, 0x8e, 0xe7, 0xeb, 0x4a, 0x7c, 0x0f, 0x9e, 0x16,
+    0x2b, 0xce, 0x33, 0x57, 0x6b, 0x31, 0x5e, 0xce, 0xcb, 0xb6, 0x40, 0x68, 0x37, 0xbf, 0x51, 0xf5,
+];
+
+/// Pour les tests : `TAG_LEN` est celui que les enregistrements portent.
+const _: () = assert!(TAG_LEN == 16);
 
 #[cfg(test)]
 mod tests {

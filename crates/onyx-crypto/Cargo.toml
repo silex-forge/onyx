@@ -29,24 +29,48 @@ sign = ["dep:ed25519-dalek", "dep:curve25519-dalek"]
 # Primitives anciennes, seulement pour les protocoles qui les imposent
 # (WPA2) : SHA-1, HMAC-SHA1, PBKDF2-HMAC-SHA1, AES key wrap (RFC 3394).
 legacy = ["dep:sha1", "dep:hmac", "dep:pbkdf2", "dep:aes", "dep:aes-kw"]
+# Primitives de TLS 1.3 : X25519, ChaCha20-Poly1305 et AES-GCM à nonce
+# dérivé du numéro d'enregistrement, SHA-256, SHA-384, HMAC et HKDF, et
+# vérification des signatures des certificats (ECDSA P-256 et P-384,
+# Ed25519, RSA PKCS#1 v1.5 et PSS). L'aléa des clés éphémères : `random` ;
+# Ed25519 strict : `sign`.
+tls = [
+    "random",
+    "sign",
+    "dep:aes-gcm",
+    "dep:chacha20poly1305",
+    "dep:ecdsa",
+    "dep:hkdf",
+    "dep:hmac",
+    "dep:p256",
+    "dep:p384",
+    "dep:rsa",
+    "dep:sha2",
+]
 
 [dependencies]
 aes = { workspace = true, optional = true }
+aes-gcm = { workspace = true, optional = true }
 aes-kw = { workspace = true, optional = true }
 argon2 = { workspace = true, optional = true }
 chacha20 = { workspace = true, optional = true }
 chacha20poly1305 = { workspace = true, optional = true }
 curve25519-dalek = { workspace = true, optional = true }
+ecdsa = { workspace = true, optional = true }
 ed25519-dalek = { workspace = true, optional = true }
 hkdf = { workspace = true, optional = true }
 hmac = { workspace = true, optional = true }
+p256 = { workspace = true, optional = true }
+p384 = { workspace = true, optional = true }
 pbkdf2 = { workspace = true, optional = true }
+rsa = { workspace = true, optional = true }
 sha1 = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 subtle = { workspace = true, optional = true }
 zeroize.workspace = true
 
 [dev-dependencies]
+aes-gcm.workspace = true
 aes-kw.workspace = true
 blake2.workspace = true
 hmac.workspace = true

@@ -31,6 +31,9 @@ pub enum CryptoError {
     EmptyPassphrase,
     /// Matière d'entrée de HKDF sans aucun octet.
     EmptyKeyMaterial,
+    /// Numéro d'enregistrement refusé : autre que celui attendu, épuisé,
+    /// ou nonce d'un autre scelleur (TLS).
+    Sequence,
 }
 
 impl fmt::Display for CryptoError {
@@ -46,6 +49,7 @@ impl fmt::Display for CryptoError {
             Self::EmptyDomain => "domaine vide",
             Self::EmptyPassphrase => "phrase de passe vide",
             Self::EmptyKeyMaterial => "matière d'entrée vide",
+            Self::Sequence => "numéro d'enregistrement refusé",
         })
     }
 }

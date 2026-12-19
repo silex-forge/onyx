@@ -16,14 +16,20 @@
 //! `random` (`rng`), `aead` (`aead`, qui active `random`), `sign`
 //! (`sign`) et `legacy` (`legacy` : SHA-1, HMAC-SHA1, PBKDF2-HMAC-SHA1 et
 //! AES key wrap, **seulement pour les protocoles anciens qui les
-//! imposent**, WPA2 aujourd'hui). Le socle (types secrets, [`Domain`], [`scrub_stack`],
+//! imposent**, WPA2 aujourd'hui) et `tls` (`tls` : les primitives de
+//! TLS 1.3, X25519, enregistrements AES-GCM et ChaCha20-Poly1305 à nonce
+//! dérivé du numéro, SHA-256/384, HMAC, HKDF, et la vérification seulement
+//! des signatures ECDSA P-256/P-384, Ed25519, RSA PKCS#1 v1.5 et RSA-PSS ;
+//! active `random` et `sign`). Le socle (types secrets, [`Domain`], [`scrub_stack`],
 //! [`CryptoError`]) est toujours compilé et ne tire que `zeroize`.
 //!
 //! Chaque crate tierce n'est appelée que depuis un module : `aead`
 //! (`chacha20poly1305`), `rng` (`chacha20`), `kdf` (`hkdf`, `sha2`), `argon` (`argon2`),
 //! `digest` (`sha2`, `subtle`), `secret` (`zeroize`), `sign`
 //! (`ed25519-dalek`, `curve25519-dalek`), `legacy` (`sha1`, `hmac`,
-//! `pbkdf2`, `aes`, `aes-kw`).
+//! `pbkdf2`, `aes`, `aes-kw`), `tls` (`curve25519-dalek`, `aes-gcm`,
+//! `chacha20poly1305`, `sha2`, `hmac`, `hkdf`, `p256`, `p384`, `ecdsa`,
+//! `rsa`).
 //!
 //! Les primitives nues qui rejouent les vecteurs publics (nonce choisi,
 //! signature sans domaine, Argon2id sous les planchers) n'existent que dans
@@ -55,6 +61,18 @@
 //! ```
 //! ```compile_fail
 //! let _ = onyx_crypto::legacy::pbkdf2_hmac_sha1_for_vectors;
+//! ```
+//! ```compile_fail
+//! let _ = onyx_crypto::tls::record::RecordSealer::seal_for_vectors;
+//! ```
+//! ```compile_fail
+//! let _ = onyx_crypto::tls::record::RecordOpener::open_for_vectors;
+//! ```
+//! ```compile_fail
+//! let _ = onyx_crypto::tls::kx::X25519Secret::from_bytes_for_vectors;
+//! ```
+//! ```compile_fail
+//! let _ = onyx_crypto::tls::hash::hkdf_for_vectors;
 //! ```
 #![no_std]
 #![forbid(unsafe_code)]
@@ -127,6 +145,30 @@ compile_error!(
      'sha1_backend=\"soft\"']"
 );
 
+// `tls` : AES-GCM (AES et POLYVAL choisissent à l'exécution les
+// instructions AES et de multiplication sans retenue), ChaCha20-Poly1305
+// (comme `aead`) et X25519 (`curve25519-dalek`, comme `sign`, dont la
+// garde couvre déjà le dorsal). Le POLYVAL logiciel est à temps constant
+// (multiplication « ctmul » de BearSSL, sans table).
+#[cfg(all(
+    target_arch = "x86_64",
+    not(target_feature = "sse2"),
+    feature = "tls",
+    not(all(
+        aes_backend = "soft",
+        polyval_backend = "soft",
+        poly1305_backend = "soft",
+        chacha20_backend = "soft"
+    ))
+))]
+compile_error!(
+    "onyx-crypto (tls) sur x86_64 sans SSE2 : moteurs portables exigés (AES, POLYVAL, \
+     Poly1305, ChaCha20). Ajouter à .cargo/config.toml, pour x86_64-unknown-none comme pour \
+     x86_64-unknown-uefi : [target.<cible>] rustflags = [\"--cfg\", 'aes_backend=\"soft\"', \
+     \"--cfg\", 'polyval_backend=\"soft\"', \"--cfg\", 'poly1305_backend=\"soft\"', \
+     \"--cfg\", 'chacha20_backend=\"soft\"', \"--cfg\", 'curve25519_dalek_backend=\"serial\"']"
+);
+
 extern crate alloc;
 #[cfg(test)]
 extern crate std;
@@ -138,7 +180,8 @@ extern crate std;
         feature = "kdf",
         feature = "legacy",
         feature = "password",
-        feature = "sign"
+        feature = "sign",
+        feature = "tls"
     )
 ))]
 mod vecteurs;
@@ -160,6 +203,8 @@ pub mod rng;
 pub mod secret;
 #[cfg(feature = "sign")]
 pub mod sign;
+#[cfg(feature = "tls")]
+pub mod tls;
 
 #[cfg(feature = "password")]
 pub use argon::KdfParams;

@@ -88,11 +88,12 @@ if [[ "$MODE" != "--miri-only" ]]; then
     # bibliothèque reste `no_std` + `alloc`.
     combos=(
         ""
-        hash kdf password random aead sign legacy
-        "aead,hash,kdf,legacy,password,random,sign"
+        hash kdf password random aead sign legacy tls
+        "aead,hash,kdf,legacy,password,random,sign,tls"
         "hash,sign"                     # Géode
         "aead,hash,kdf,password,random" # Obsidienne
         "legacy"                        # Tourmaline (WPA2)
+        "legacy,tls"                    # Tourmaline (WPA2, TLS 1.3)
     )
     for features in "${combos[@]}"; do
         step "fonctionnalités [${features:-socle seul}] : clippy, tests, doc, no_std"
@@ -106,7 +107,7 @@ if [[ "$MODE" != "--miri-only" ]]; then
     # Toutes les combinaisons des familles (2^n) passent `clippy -D
     # warnings`, code de test compris (relecture N-12 : quatorze des 64 de
     # 0.13.0 avertissaient, que les combinaisons ci-dessus ne jouaient pas).
-    families=(hash kdf password random aead sign legacy)
+    families=(hash kdf password random aead sign legacy tls)
     total=$((1 << ${#families[@]}))
     step "les $total combinaisons de fonctionnalités : clippy -D warnings"
     for ((mask = 0; mask < total; mask++)); do
@@ -147,6 +148,7 @@ if [[ "$MODE" != "--miri-only" ]]; then
     soft_aead='--cfg poly1305_backend="soft" --cfg chacha20_backend="soft"'
     soft_sign='--cfg curve25519_dalek_backend="serial"'
     soft_legacy='--cfg aes_backend="soft" --cfg sha1_backend="soft"'
+    soft_tls="--cfg aes_backend=\"soft\" --cfg polyval_backend=\"soft\" $soft_aead $soft_sign"
     # x86_64-unknown-uefi (Galet) plante comme la cible nue (relecture S-3,
     # vérifié en 0.7.1) : la garde la couvre aussi.
     for bare in x86_64-unknown-none x86_64-unknown-uefi; do
@@ -164,11 +166,18 @@ if [[ "$MODE" != "--miri-only" ]]; then
         refused legacy '--cfg aes_backend="soft"'
         refused legacy '--cfg sha1_backend="soft"'
         RUSTFLAGS="$soft_legacy" cargo build "${nostd[@]}" --features legacy
+        refused tls "$soft_sign"
+        refused tls "$soft_aead $soft_sign"
+        refused tls "$soft_aead $soft_sign --cfg aes_backend=\"soft\""
+        refused tls "$soft_aead $soft_sign --cfg polyval_backend=\"soft\""
+        refused tls "$soft_legacy --cfg polyval_backend=\"soft\" $soft_sign"
+        RUSTFLAGS="$soft_tls" cargo build "${nostd[@]}" --features tls
         RUSTFLAGS="$soft_random" cargo build "${nostd[@]}" --features hash,kdf,password,random
         RUSTFLAGS="$soft_aead" cargo build "${nostd[@]}" --features aead
         RUSTFLAGS="$soft_sign" cargo build "${nostd[@]}" --features sign
         RUSTFLAGS="" cargo build "${nostd[@]}" --features hash,kdf,password
     done
+
 
     # Aucun code C (décision du 2026-12-11) : toute crate de l'arbre, locale
     # ou non, dépendances de développement et de construction comprises, pour
