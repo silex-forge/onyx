@@ -18,7 +18,7 @@ chaque nouvelle famille arrive sous sa propre fonctionnalité Cargo.
 | 0.14.0 (**fait**) | Tourmaline (WPA2) | `legacy` : SHA-1, HMAC-SHA1, PBKDF2-HMAC-SHA1, AES key wrap, chaque appel nommant son protocole (conception N11) |
 | 0.15.0 (**fait**) | Tourmaline (`tourmaline-tls`), Géode | `tls` : X25519, AES-128-GCM, AES-256-GCM et ChaCha20-Poly1305 à nonce dérivé du numéro d'enregistrement, SHA-256 et SHA-384, HMAC, HKDF, vérification ECDSA P-256 et P-384, Ed25519, RSA PKCS#1 v1.5 et RSA-PSS (conception N12) |
 | 0.16.0 (**fait**) | Tourmaline (`tourmaline-tls`), Géode | `onyx-rustls` : fournisseur cryptographique de `rustls` 0.23 (TLS 1.3 seulement) qui n'expose que les primitives d'Onyx, certificats par `rustls-webpki` (conception N13) |
-| après les corrections | Ardoise | chiffrement par étendue sur place, étiquette à part, nonce aléatoire rangé dans le pointeur (**décidé**, §3) |
+| **livré (0.17.0)** | Ardoise | chiffrement par étendue sur place, étiquette à part, nonce aléatoire rangé dans le pointeur (§3) |
 | ensuite | comptes (`accountd`), `vaultd` | hachage de mot de passe stockable ; dérivation de longueur choisie ; enveloppe de clé |
 | à proposer | Ardoise | chiffrement des noms de fichiers (§3.2, construction à choisir) |
 | plus tard | SSH (agent d'Obsidienne, client) | signature `ssh-ed25519`, format de clé OpenSSH |
@@ -135,7 +135,7 @@ par pointeur (40 avec l'étiquette) ; un tirage d'aléa par étendue écrite,
 donc une écriture refusée quand la source d'aléa refuse (jamais un nonce
 faible).
 
-Interface prévue (après les corrections de la relecture) : `aead::seal_detached(key, Nonce, aad, buf) ->
+Interface **livrée en 0.17.0** : `aead::seal_detached(key, Nonce, aad, buf) ->
 Tag` et `aead::open_detached(key, &[u8; 24], aad, buf, &Tag)`, sur place,
 sans allocation, avec le même `Nonce` qu'aujourd'hui (tiré de l'aléa, ni
 `Clone` ni `Copy`, consommé), donc la même impossibilité de réutilisation ;
@@ -143,7 +143,9 @@ en cas d'échec d'authentification, le tampon est remis à zéro avant le
 retour, pour qu'aucun clair non authentifié ne survive. Une sous-clé par
 fichier (`hkdf_sha512` sous domaine, avec l'identifiant du fichier) limite
 la portée d'une faute à un fichier. Vecteurs : Wycheproof XChaCha20-Poly1305
-(déjà versé, 0.3.0) rejoué sur la version détachée.
+(déjà versé, 0.3.0) rejoué sur la version détachée : `seal` et `open` sont
+écrits sur `seal_detached` et `open_detached`, si bien que chaque vecteur
+passe par la forme détachée. Mesures : §3.3.
 
 Constructions écartées, pour mémoire :
 
@@ -178,6 +180,39 @@ non auditée. La sous-clé par répertoire et le bourrage valent pour les deux.
 d'étendue ne pouvant servir qu'à chiffrer des étendues, une clé de noms
 qu'à chiffrer des noms) ? Cela fermerait la confusion de clés (conception,
 §5.3) au prix d'un type par usage.
+
+### 3.3 Mesures (0.17.0)
+
+`examples/banc.rs`, en profil optimisé, sur la machine de mesure (x86_64,
+quatre cœurs partagés avec d'autres travaux, charge ≈ 5 : **les débits
+varient du simple au double d'une passe à l'autre**, les fourchettes
+ci-dessous sont celles de quatre passes). Moteurs portables
+(`--cfg chacha20_backend="soft" --cfg poly1305_backend="soft"`, ceux de la
+cible nue de Silex), sans SIMD et sans instruction AES, dont XChaCha20-Poly1305
+n'a pas l'usage :
+
+| Grandeur | 0.16.1 (balayage par octets) | 0.17.0 (par mots) |
+|---|---|---|
+| `scrub_stack` seul (48 Kio) | 7,3 µs | 3,3 à 3,8 µs |
+| tirage d'un nonce (balayage compris) | 8,3 µs | 4,2 à 4,7 µs |
+| `open_detached`, 512 octets | 9,3 µs | 5,8 à 7,7 µs (balayage : 43 à 65 %) |
+| `open_detached`, 4 Kio | 15,5 µs | 10,6 à 21 µs (balayage : 18 à 31 %) |
+| `open_detached`, 64 Kio | 135 µs | 107 à 292 µs (balayage : 1 à 3 %) |
+| débit, 1 Mio | 500 Mio/s | 240 à 500 Mio/s |
+| `hkdf_sha512` (sous-clé) | 9,6 µs | 3,0 µs |
+| Argon2id, 64 Mio, t = 3, p = 1 | 136 ms | 129 à 250 ms |
+
+Avec les moteurs détectés à l'exécution (SIMD), le débit atteint 580 à
+610 Mio/s sur 64 Kio et 1 Mio.
+
+**Le balayage ne domine plus à partir de 4 Kio** ; il reste la moitié d'une
+opération sur 512 octets. Il n'est pas réduit davantage : la zone de 48 Kio
+est le double de la plus grande profondeur mesurée **en profil de test**
+(`chacha20poly1305` : 20 160 octets ; 3 912 en profil optimisé). Une zone
+par profil (par exemple 24 Kio sous `--release`) reposerait sur
+`debug_assertions`, qui ne dit pas le niveau d'optimisation : un profil
+non optimisé sans assertions aurait la petite zone et les grands cadres.
+Ce serait affaiblir l'effacement pour 1,7 µs.
 
 ## 4. Comptes : hachage de mot de passe stockable
 

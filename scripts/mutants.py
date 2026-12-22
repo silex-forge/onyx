@@ -45,6 +45,7 @@ MEMORY_BYTES = int(os.environ.get("MUTANTS_MEMORY_KIB", str(8 * 1024 * 1024))) *
 T_STACK = ("--test", "effacement", "--test", "argon_memoire")
 T_RNG = ("--lib", "--test", "alea")
 T_DOC = ("--doc",)
+T_IFACE = ("--test", "interface")
 T_PARAMS = ("--test", "vecteurs")
 T_KDF = ("--test", "vecteurs", "--test", "croisement")
 T_SIGN = ("--test", "signature")
@@ -91,12 +92,16 @@ MUTANTS = [
     m("I-3j zone réécrite ramenée à 32 Kio", "secret.rs",
       "pub const SCRUB_BYTES: usize = 48 * 1024;", "pub const SCRUB_BYTES: usize = 32 * 1024;",
       T_STACK),
-    m("M12 balayage retiré de seal", "aead.rs",
-      "    let tag = scrubbed(|| {", "    let tag = " + UNSCRUBBED + "{", T_STACK, BOTH),
-    m("balayage retiré de open", "aead.rs",
-      "    scrubbed(|| {\n        cipher(key)\n            .decrypt_inout_detached(",
-      "    " + UNSCRUBBED + "{\n        cipher(key)\n            .decrypt_inout_detached(",
+    # `seal` et `open` passent par leurs formes détachées (0.17.0) : un
+    # mutant de la forme détachée juge les deux.
+    m("M12 balayage retiré de seal_detached (et de seal)", "aead.rs",
+      "    scrubbed(|| {\n        cipher(key)\n            .encrypt_inout_detached(",
+      "    " + UNSCRUBBED + "{\n        cipher(key)\n            .encrypt_inout_detached(",
       T_STACK, BOTH),
+    m("balayage retiré d'open_detached (et d'open)", "aead.rs",
+      "    let opened = scrubbed(|| {", "    let opened = " + UNSCRUBBED + "{", T_STACK, BOTH),
+    m("tampon non effacé si l'ouverture détachée échoue", "aead.rs",
+      "    if opened.is_err() {\n        buf.zeroize();\n    }\n", "", T_IFACE),
     m("I-3f clair non effacé si le scellement échoue (N-10)", "aead.rs",
       "            out.as_mut_slice().zeroize();\n", "", ("--lib",)),
     m("M19 balayage retiré d'argon2id", "argon.rs",

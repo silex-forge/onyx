@@ -58,6 +58,111 @@ mod nonce {
     }
 }
 
+/// Scellement détaché, sur place (0.17.0) : l'étiquette est rangée à part,
+/// le tampon de l'appelant devient le chiffré, puis le clair.
+#[cfg(feature = "aead")]
+mod detached {
+    use onyx_crypto::{CryptoError, EntropySource, Generator, Key32, RandomError, aead};
+
+    /// Compteur : source de test seulement, jamais une vraie entropie.
+    struct Counter(u8);
+
+    impl EntropySource for Counter {
+        fn fill(&mut self, out: &mut [u8]) -> Result<(), RandomError> {
+            for b in out {
+                self.0 = self.0.wrapping_add(1);
+                *b = self.0;
+            }
+            Ok(())
+        }
+    }
+
+    const PLAIN: &[u8] = b"etendue de test, quelques octets de clair";
+
+    fn sealed(key: &Key32, aad: &[u8]) -> ([u8; 24], Vec<u8>, [u8; 16]) {
+        let mut rng = Generator::new(Counter(3)).unwrap();
+        let nonce = aead::Nonce::random(&mut rng).unwrap();
+        let bytes = *nonce.bytes();
+        let mut buf = PLAIN.to_vec();
+        let tag = aead::seal_detached(key, nonce, aad, &mut buf).unwrap();
+        (bytes, buf, tag)
+    }
+
+    #[test]
+    fn sealed_in_place_then_opened_in_place() {
+        let key = Key32::from_bytes([5; 32]);
+        let (nonce, mut buf, tag) = sealed(&key, b"aad");
+        assert_ne!(buf, PLAIN, "le tampon devient le chiffré");
+        assert_eq!(buf.len(), PLAIN.len(), "sur place : même longueur");
+        aead::open_detached(&key, &nonce, b"aad", &mut buf, &tag).unwrap();
+        assert_eq!(buf, PLAIN);
+    }
+
+    /// Le détaché et l'attaché sont la même construction : `chiffré ‖
+    /// étiquette` s'ouvre par `open`.
+    #[test]
+    fn detached_is_the_attached_form_split() {
+        let key = Key32::from_bytes([6; 32]);
+        let (nonce, mut joined, tag) = sealed(&key, b"aad");
+        joined.extend_from_slice(&tag);
+        assert_eq!(
+            aead::open(&key, &nonce, b"aad", &joined).unwrap().expose(),
+            PLAIN
+        );
+    }
+
+    /// Toute modification (chiffré, étiquette, données associées, nonce,
+    /// clé) est refusée, et le tampon est remis à zéro sur toute sa
+    /// longueur : aucun octet non authentifié ne survit.
+    #[test]
+    fn any_change_refused_and_buffer_zeroed() {
+        let key = Key32::from_bytes([7; 32]);
+        let (nonce, buf, tag) = sealed(&key, b"aad");
+        let zero = vec![0u8; buf.len()];
+        let refused = |key: &Key32, nonce: &[u8; 24], aad: &[u8], body: &[u8], tag: &[u8; 16]| {
+            let mut b = body.to_vec();
+            assert_eq!(
+                aead::open_detached(key, nonce, aad, &mut b, tag),
+                Err(CryptoError::Authentication)
+            );
+            assert_eq!(b, zero, "tampon non effacé après un refus");
+        };
+        for i in 0..buf.len() {
+            let mut body = buf.clone();
+            body[i] ^= 0x01;
+            refused(&key, &nonce, b"aad", &body, &tag);
+        }
+        for i in 0..16 {
+            let mut t = tag;
+            t[i] ^= 0x80;
+            refused(&key, &nonce, b"aad", &buf, &t);
+        }
+        let mut n = nonce;
+        n[23] ^= 1;
+        refused(&key, &n, b"aad", &buf, &tag);
+        refused(&key, &nonce, b"aae", &buf, &tag);
+        refused(&Key32::from_bytes([8; 32]), &nonce, b"aad", &buf, &tag);
+    }
+
+    /// Un tampon vide s'authentifie aussi (étendue nulle : étiquette seule).
+    #[test]
+    fn empty_buffer_is_authenticated() {
+        let key = Key32::from_bytes([9; 32]);
+        let mut rng = Generator::new(Counter(11)).unwrap();
+        let nonce = aead::Nonce::random(&mut rng).unwrap();
+        let bytes = *nonce.bytes();
+        let tag = aead::seal_detached(&key, nonce, b"aad", &mut []).unwrap();
+        assert_eq!(
+            aead::open_detached(&key, &bytes, b"aad", &mut [], &tag),
+            Ok(())
+        );
+        assert_eq!(
+            aead::open_detached(&key, &bytes, b"autre", &mut [], &tag),
+            Err(CryptoError::Authentication)
+        );
+    }
+}
+
 #[cfg(feature = "kdf")]
 mod domain {
     use onyx_crypto::{Domain, hkdf_sha512};

@@ -6,7 +6,12 @@ système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
 ses projets portent des noms de pierres et vivent sous
 [`silex-forge`](https://github.com/silex-forge).
 
-**État : 0.16.1 — tests allégés sous Miri seulement, pour tenir loin du
+**État : 0.17.0 — scellement détaché, sur place, pour Ardoise :
+`aead::seal_detached` chiffre le tampon de l'appelant sans allouer et rend
+l'étiquette à part, `aead::open_detached` le déchiffre sur place et le
+remet à zéro s'il refuse ; `seal` et `open` passent désormais par eux.
+Balayage de pile deux fois plus rapide (même zone, écrite par mots de 64
+bits), et banc de mesure (`examples/banc.rs`). 0.16.1 : tests allégés sous Miri seulement, pour tenir loin du
 plafond de 600 s de la CI, et limite de `sha2` sur la cible nue écrite
 (`sha2_backend="soft"`). 0.16.0 : `onyx-rustls`, nouvelle crate du dépôt, branche `rustls`
 0.23 (TLS 1.3 seulement) sur les seules primitives d'Onyx : trois suites,
@@ -135,7 +140,7 @@ Ce qui compense, sans remplacer un audit :
   profils. *Coût* : chaque opération demande 48 Kio de pile en plus de sa
   primitive. *Limite* : une source d'entropie qui emploierait plus de pile
   que cette zone n'est pas couverte. `tests/effacement.rs` lit 64 Kio de pile
-  morte après `hkdf_sha512`, `seal`, `open`, `argon2id`, `Generator::new`,
+  morte après `hkdf_sha512`, `seal`, `open`, `seal_detached`, `open_detached` (0.17.0), `argon2id`, `Generator::new`,
   `Key32::random`, `SigningKey::from_seed`, `sign`, `pbkdf2_hmac_sha1`,
   `aes128_unwrap`, et depuis 0.15.0 un enregistrement TLS scellé puis
   ouvert, un accord X25519, une dérivation HKDF et un HMAC de `tls`,
@@ -253,14 +258,14 @@ Ce qui compense, sans remplacer un audit :
   séparation de domaine à la dérivation, pas le type, qui sépare les
   usages.
 
-## Ce qu'il y a dedans (0.16.1)
+## Ce qu'il y a dedans (0.17.0)
 
 Chaque famille est une fonctionnalité Cargo ; **aucune n'est active par
 défaut**.
 
 | Fonctionnalité | Module | Contenu | Crate tierce |
 |---|---|---|---|
-| `aead` (active `random`) | `aead` | XChaCha20-Poly1305, nonce à usage unique | `chacha20poly1305` =0.11.0 |
+| `aead` (active `random`) | `aead` | XChaCha20-Poly1305, nonce à usage unique ; forme attachée (`seal`, `open`) ou détachée, sur place (`seal_detached`, `open_detached`, 0.17.0) | `chacha20poly1305` =0.11.0 |
 | `kdf` | `kdf` | HKDF-SHA-512 à domaine obligatoire | `hkdf` =0.13.0, `sha2` =0.11.3 |
 | `password` | `argon` | Argon2id v0x13 à paramètres bornés | `argon2` =0.6.0 |
 | `hash` | `digest` | SHA-256 d'un tenant ou en flux, comparaison à temps constant | `sha2`, `subtle` =2.6.1 |
@@ -280,8 +285,8 @@ pour `rustls-webpki` et le `CertificateVerify`, l'aléa d'un générateur
 d'Onyx neuf par tirage, et un `KeyProvider` qui refuse toute clé privée.
 Ni TLS 1.2, ni autre groupe, ni export des secrets de trafic.
 
-La suite, client par client (chiffrement par étendue pour Ardoise, à nonce
-aléatoire rangé dans le pointeur, décidé ; hachage de mot de passe stockable
+La suite, client par client (chiffrement par étendue pour Ardoise : l'interface
+détachée est livrée en 0.17.0 ; hachage de mot de passe stockable
 pour les comptes, puis SSH), est dans la
 [feuille de route](docs/design/feuille-de-route.md).
 

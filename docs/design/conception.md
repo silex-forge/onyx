@@ -94,7 +94,8 @@ client active dans le même arbre (Cargo unifie les fonctionnalités).
 | `tls::hash::HmacKey` | clé de HMAC (tas, effacée) ; `sign(morceaux)`, `verify(morceaux, étiquette)` entière, à temps constant |
 | `tls::hash::Prk` | HKDF de RFC 5869 : `extract` (IKM vide refusée), `extract_from_zero_ikm` (le zéro du calendrier de TLS, nommé), `from_okm`, `expand(info, sortie)` (remise à zéro sur refus), `expand_to_secret`, `hmac` |
 | `tls::verify::verify_signature(schéma, clé, message, signature)` | vérification seulement : ECDSA P-256/P-384 (SEC1, DER strict), Ed25519 strict, RSA PKCS#1 v1.5 et PSS (`RSAPublicKey` DER, 2 048 à 8 192 bits, exposant impair ≥ 3) ; `InvalidKey` ou `Signature` |
-| `scrub_stack`, `SCRUB_BYTES` | réécrit 48 Kio de pile morte, après chaque opération qui touche un secret |
+| `aead::seal_detached`, `aead::open_detached` (0.17.0) | sur place, sans allouer : le tampon de l'appelant devient le chiffré, l'étiquette est rendue à part ; un refus d'ouverture remet le tampon à zéro |
+| `scrub_stack`, `SCRUB_BYTES` | réécrit 48 Kio de pile morte (par mots de 64 bits depuis 0.17.0), après chaque opération qui touche un secret |
 | `CryptoError` | refus sans donnée : la nature, jamais le détail |
 
 Treize primitives nues (`*_for_vectors`) rejouent les vecteurs publics
@@ -231,7 +232,7 @@ morte, vidage mémoire).
   portée du balayage (une en profil optimisé après `hkdf_sha512`,
   `argon2id`, `SigningKey::random` ; une en profil de test après `seal`).
 - **Un cadre pour le secret, un balayage après** : chaque opération publique
-  (`hkdf_sha512`, `seal`, `open`, `argon2id`, `Generator::new`,
+  (`hkdf_sha512`, `seal`, `open`, `seal_detached`, `open_detached`, `argon2id`, `Generator::new`,
   `Generator::fill`, `SigningKey::from_seed`, `sign`) passe par un seul
   mécanisme, `secret::scrubbed` (0.12.0) : le travail dans un cadre à part
   (`#[inline(never)]`, écrit une fois et non plus dans chaque module), puis

@@ -4,6 +4,43 @@
 > de HKDF est encadré et **toutes les clés dérivées par `hkdf_sha512`
 > changent** (comme en 0.4.0). Voir l'entrée 0.11.0.
 
+## 0.17.0 — 2026-12-22 · « Sceller sur place »
+
+- **`aead::seal_detached(clé, Nonce, aad, tampon) -> étiquette`** : chiffre
+  le tampon de l'appelant **sur place**, sans allouer, et rend l'étiquette
+  de 16 octets à part (pour Ardoise : rangée dans le pointeur de l'étendue,
+  avec les octets du nonce). Même `Nonce` qu'avant : tiré de l'aléa, ni
+  `Clone` ni `Copy`, consommé. En cas de refus (`Length`), le tampon est
+  laissé tel quel : le clair appartient à l'appelant.
+- **`aead::open_detached(clé, nonce, aad, tampon, étiquette)`** : déchiffre
+  sur place ; **sur un refus (`Authentication`), le tampon est remis à
+  zéro** sur toute sa longueur, pour qu'aucun octet non authentifié n'y
+  survive.
+- `seal` et `open` sont écrits sur les formes détachées (même
+  construction : `chiffré ‖ étiquette`) : les 306 vecteurs Wycheproof
+  XChaCha20-Poly1305 à nonce de 24 octets (sur 315) et celui de la draft
+  passent donc par elles.
+- Essais : `tests/interface.rs` (aller-retour sur place, forme détachée =
+  forme attachée coupée, refus de toute modification du chiffré, de
+  l'étiquette, des données associées, du nonce ou de la clé avec tampon
+  nul, tampon vide authentifié) ; `tests/effacement.rs` (ni clé ni clair
+  dans la pile morte après `seal_detached` seul, puis `open_detached`
+  seul, dans les deux profils).
+- **Balayage de pile deux fois plus rapide, sans rien céder** : la même
+  zone de 48 Kio, écrite par mots de 64 bits au lieu d'octets (7,3 µs →
+  3,3 µs sur la machine de mesure). Le balayage pesait plus que le
+  chiffrement d'une étendue de 4 Kio ; il n'en fait plus que 18 à 31 %.
+  La zone n'est pas réduite par profil : `debug_assertions` ne dit pas le
+  niveau d'optimisation (feuille de route §3.3).
+- **Banc de mesure** `examples/banc.rs` (fonctionnalités `aead`, `kdf`,
+  `password`) : débit de l'AEAD détaché de 512 octets à 1 Mio, balayage
+  seul, tirage d'un nonce, HKDF, Argon2id au plancher ; avec les moteurs
+  portables de la cible nue (sans SIMD ni instruction AES) ou ceux
+  détectés à l'exécution. Mesures dans la feuille de route §3.3 : 240 à
+  500 Mio/s en portable sur une machine chargée.
+- Mutants : le balayage retiré de `seal_detached` ou d'`open_detached`, et
+  le tampon non effacé après un refus d'ouverture, sont tués.
+
 ## 0.16.1 — 2026-12-19 · « Miri tient dans le plafond de la CI »
 
 - **CI rouge sur 0.16.0** : le job Miri (4 tests à la fois, 600 s au plus

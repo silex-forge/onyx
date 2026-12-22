@@ -212,9 +212,14 @@ pub const SCRUB_BYTES: usize = 256;
 /// les cadres morts des primitives appelées juste avant y étaient.
 /// L'écriture passe par `zeroize` (volatile) : le compilateur ne peut pas
 /// la retirer.
+///
+/// La zone est faite de mots de 64 bits : `zeroize` écrit un mot volatil à
+/// la fois, huit fois moins d'écritures qu'octet par octet pour la même
+/// étendue de pile (0.17.0 : le balayage pesait plus que le chiffrement
+/// d'une étendue de 4 Kio, mesuré par l'exemple `banc`).
 #[inline(never)]
 pub fn scrub_stack() {
-    let mut zone = [0xa5u8; SCRUB_BYTES];
+    let mut zone = [0xa5a5_a5a5_a5a5_a5a5_u64; SCRUB_BYTES / 8];
     zone.zeroize();
     core::hint::black_box(&zone);
 }

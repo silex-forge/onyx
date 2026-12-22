@@ -69,6 +69,12 @@ sha2 = { workspace = true, optional = true }
 subtle = { workspace = true, optional = true }
 zeroize.workspace = true
 
+# Banc de mesure (0.17.0) : débit de l'AEAD détaché, coût du balayage de
+# pile, HKDF, Argon2id au plancher.
+[[example]]
+name = "banc"
+required-features = ["aead", "kdf", "password"]
+
 [dev-dependencies]
 aes-gcm.workspace = true
 aes-kw.workspace = true

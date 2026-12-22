@@ -841,6 +841,45 @@ mod pile {
             assert_eq!(after_seal, [0; 3], "secrets restés dans la pile après seal");
             assert_eq!(after_open, [0; 3], "secrets restés dans la pile après open");
         }
+
+        /// Scellement détaché, sur place : le clair est sur le tas de
+        /// l'appelant ; seules les copies d'Onyx tomberaient dans la pile.
+        #[inline(never)]
+        fn seal_detached() {
+            let n = fresh_nonce();
+            let mut buf = PLAIN.to_vec();
+            black_box(aead::seal_detached(key(), n, b"aad", &mut buf).unwrap());
+            black_box(&buf);
+        }
+
+        #[inline(never)]
+        fn open_detached() {
+            let (nonce, sealed) = sealed();
+            let (body, tag) = sealed.split_at(PLAIN.len());
+            let mut buf = body.to_vec();
+            aead::open_detached(key(), nonce, b"aad", &mut buf, tag.try_into().unwrap()).unwrap();
+            black_box(&buf);
+        }
+
+        /// Ni la clé ni le clair, après `seal_detached` seul puis après
+        /// `open_detached` seul (0.17.0).
+        #[test]
+        fn detached_seal_then_open_separately() {
+            let _ = sealed();
+            let after_seal = measure(seal_detached, &needles());
+            let after_open = measure(open_detached, &needles());
+            eprintln!(
+                "aead détaché (clé, clair×2) — seal : {after_seal:?} ; open : {after_open:?}"
+            );
+            assert_eq!(
+                after_seal, [0; 3],
+                "secrets restés dans la pile après seal_detached"
+            );
+            assert_eq!(
+                after_open, [0; 3],
+                "secrets restés dans la pile après open_detached"
+            );
+        }
     }
 
     #[cfg(feature = "random")]

@@ -96,15 +96,32 @@ fn cipher(key: &Key32) -> XChaCha20Poly1305 {
 pub fn seal(key: &Key32, nonce: Nonce, aad: &[u8], plain: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let mut out = Vec::with_capacity(plain.len().saturating_add(TAG_LEN));
     out.extend_from_slice(plain);
-    // Tout ce qui touche la clé, dans le cadre que `scrubbed` réécrit.
-    let tag = scrubbed(|| {
-        cipher(key)
-            .encrypt_inout_detached(&XNonce::from(nonce.0), aad, out.as_mut_slice().into())
-            .map(Into::into)
-            .map_err(|_| CryptoError::Length)
-    });
+    let tag = seal_detached(key, nonce, aad, &mut out);
     finish(&mut out, tag)?;
     Ok(out)
+}
+
+/// Chiffre `buf` **sur place**, sans allouer, sous `key` avec `nonce`,
+/// consommé ; rend l'étiquette, que l'appelant range à part (pour Ardoise :
+/// dans le pointeur de l'étendue, avec les octets du nonce). Même
+/// construction que [`seal`] : `buf ‖ étiquette` s'ouvre par [`open`].
+///
+/// # Errors
+/// [`CryptoError::Length`] si le clair dépasse ce que l'AEAD accepte ;
+/// `buf` est alors laissé tel quel (le clair appartient à l'appelant).
+pub fn seal_detached(
+    key: &Key32,
+    nonce: Nonce,
+    aad: &[u8],
+    buf: &mut [u8],
+) -> Result<[u8; TAG_LEN], CryptoError> {
+    // Tout ce qui touche la clé, dans le cadre que `scrubbed` réécrit.
+    scrubbed(|| {
+        cipher(key)
+            .encrypt_inout_detached(&XNonce::from(nonce.0), aad, buf.into())
+            .map(Into::into)
+            .map_err(|_| CryptoError::Length)
+    })
 }
 
 /// Fin d'un scellement : l'étiquette est ajoutée au chiffré ; si le
@@ -142,15 +159,42 @@ pub fn open(
         .checked_sub(TAG_LEN)
         .ok_or(CryptoError::Authentication)?;
     let (body, tag) = sealed.split_at(split);
-    let tag = Tag::try_from(tag).map_err(|_| CryptoError::Authentication)?;
+    let tag = <&[u8; TAG_LEN]>::try_from(tag).map_err(|_| CryptoError::Authentication)?;
     let mut plain = SecretBytes::copy_of(body);
-    // Tout ce qui touche la clé, dans le cadre que `scrubbed` réécrit.
-    scrubbed(|| {
-        cipher(key)
-            .decrypt_inout_detached(&XNonce::from(*nonce), aad, plain.expose_mut().into(), &tag)
-            .map_err(|_| CryptoError::Authentication)
-    })?;
+    open_detached(key, nonce, aad, plain.expose_mut(), tag)?;
     Ok(plain)
+}
+
+/// Déchiffre `buf` **sur place**, sans allouer ; `tag` est l'étiquette
+/// rendue par [`seal_detached`]. L'étiquette est vérifiée avant que le
+/// clair soit rendu.
+///
+/// # Errors
+/// [`CryptoError::Authentication`] pour toute modification ; `buf` est
+/// alors **remis à zéro** sur toute sa longueur avant le retour : aucun
+/// octet non authentifié (ni clair, ni chiffré) n'y survit.
+pub fn open_detached(
+    key: &Key32,
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    buf: &mut [u8],
+    tag: &[u8; TAG_LEN],
+) -> Result<(), CryptoError> {
+    // Tout ce qui touche la clé, dans le cadre que `scrubbed` réécrit.
+    let opened = scrubbed(|| {
+        cipher(key)
+            .decrypt_inout_detached(
+                &XNonce::from(*nonce),
+                aad,
+                (&mut *buf).into(),
+                &Tag::from(*tag),
+            )
+            .map_err(|_| CryptoError::Authentication)
+    });
+    if opened.is_err() {
+        buf.zeroize();
+    }
+    opened
 }
 
 /// XChaCha20-Poly1305 à nonce choisi, par le chemin de [`seal`], pour
