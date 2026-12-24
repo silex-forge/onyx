@@ -147,7 +147,7 @@ fn expander_from_refused_key_refuses() {
 
 // Audit du 2026-12-24 (O1). `expand_block` et `hmac_sign` ne peuvent pas
 // refuser (les traits de `rustls` les tiennent pour infaillibles). Avant
-// 0.17.1, un expandeur sans clé rendait un bloc **vide**, et `hmac_sign`
+// 0.18.0, un expandeur sans clé rendait un bloc **vide**, et `hmac_sign`
 // signait sous cette clé vide : un `Finished` que n'importe qui calcule.
 // Désormais le fournisseur s'arrête (panique) plutôt que de rendre une
 // valeur dérivée d'aucun secret.

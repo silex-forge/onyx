@@ -256,7 +256,7 @@ impl<T: Clone> NotClonable<Clonable> for T {}
 /// Audit du 2026-12-24 (O2) : une étiquette HMAC n'est pas une empreinte.
 /// Elle ne se compare pas par `==` (temps variable : `HmacKey::verify` est
 /// la seule comparaison offerte), ne se copie pas, et ne s'imprime pas.
-/// Avant 0.17.1, `sign` et `hmac` rendaient un `Digest` comparable et
+/// Avant 0.18.0, `sign` et `hmac` rendaient un `Digest` comparable et
 /// copiable : ce test ne se compilait pas.
 #[test]
 fn mac_tag_is_neither_comparable_nor_copyable_nor_printed() {
@@ -511,7 +511,7 @@ const ECDSA_VECTORS: [EcdsaVector; 2] = [
 /// Audit du 2026-12-24 : la clé d'un certificat n'est lue que sous sa
 /// forme non compressée (`04 ‖ x ‖ y`). `p256` et `p384` liraient aussi la
 /// forme compressée (`02`/`03 ‖ x`) et la forme compacte (`05 ‖ x`) :
-/// avant 0.17.1, la clé compressée du vecteur vérifiait sa signature.
+/// avant 0.18.0, la clé compressée du vecteur vérifiait sa signature.
 #[test]
 fn ecdsa_only_uncompressed_keys_are_read() {
     for vector in &ECDSA_VECTORS {

@@ -20,7 +20,7 @@
 //! # impl onyx_rustls::SharedEntropy for Systeme {
 //! #     fn fill(&self, _: &mut [u8]) -> Result<(), onyx_crypto::RandomError> { todo!() }
 //! # }
-//! static ENTROPIE: Systeme = Systeme; // sur Silex : le service `entropy`
+//! static ENTROPIE: Systeme = Systeme; // le générateur du système
 //! let provider = Arc::new(onyx_rustls::provider(&ENTROPIE));
 //! # let _ = provider;
 //! ```
@@ -57,19 +57,20 @@ pub use verify::SUPPORTED_SIG_ALGS;
 /// **Toute la sécurité de TLS repose sur qui implémente ce trait.** Le
 /// fournisseur ne garde aucun état d'un tirage à l'autre (`rustls` veut une
 /// référence partagée, et Onyx n'a ni verrou ni `unsafe`) : un aléa de
-/// poignée de main ou une clé X25519 ne dépend que des **64 octets** que la
+/// poignée de main ou une clé X25519 ne dépend que des 64 octets que la
 /// source vient de rendre (deux graines de 32) et du numéro du générateur,
-/// un compteur du processus qui repart de zéro à chaque démarrage. Rien ne
-/// s'accumule ; une source faible un instant donne une clé faible à cet
-/// instant, même si elle a été bonne avant.
+/// un compteur du processus qui repart de zéro à chaque démarrage et
+/// n'ajoute rien contre un attaquant. Rien ne s'accumule : **la force d'un
+/// tirage est celle de la source à cet instant**, ni plus ni moins.
 ///
-/// `fill` doit donc rendre la sortie d'un générateur cryptographique du
-/// système (sur Silex : le service `entropy`, ou le générateur du
-/// processeur), c'est-à-dire des octets :
+/// `fill` doit donc rendre la sortie d'un générateur cryptographique,
+/// c'est-à-dire des octets :
 ///
 /// - **imprévisibles** pour qui a vu toutes les réponses précédentes (les
-///   aléas de TLS sont publics) : au moins 256 bits de sécurité par
-///   réponse, et non « un peu d'entropie » à accumuler ;
+///   aléas de TLS sont publics), avec une force au moins égale à celle
+///   qu'on attend de la connexion : X25519 et les suites à clé de 128 bits
+///   visent 128 bits, c'est le seuil ; une source moins forte abaisse
+///   d'autant toutes les connexions ;
 /// - **jamais rejoués**, ni après un redémarrage, ni après un clonage ou la
 ///   restauration d'un instantané, ni entre deux fils ;
 /// - ou **un refus** : jamais de repli sur une horloge, un compteur ou une
@@ -82,6 +83,27 @@ pub use verify::SUPPORTED_SIG_ALGS;
 /// `onyx_crypto::rng`). Devant une source périodique, deux tirages d'un
 /// même processus diffèrent encore (le numéro du générateur), mais un
 /// processus relancé les rejoue tous.
+///
+/// # Ce qui est conforme, ce qui est toléré
+///
+/// *Conforme* : un générateur **persistant** du système, ensemencé par
+/// plusieurs sources mêlées et qui refuse tant qu'il n'est pas ensemencé
+/// (ce qu'il doit être est écrit dans la conception d'Onyx, N14). Silex
+/// n'en a pas encore.
+///
+/// *Toléré faute de mieux, pas conforme* : l'instruction `RDRAND` seule, ce
+/// que fait aujourd'hui la sonde d'essai de l'assemblage. D'après le guide
+/// d'Intel (« Digital Random Number Generator (DRNG) Software
+/// Implementation Guide », révision 2.1, § 3.2.3, relu le 2026-12-24),
+/// `RDRAND` rend la sortie d'un `CTR_DRBG` de la SP 800-90A sur AES,
+/// réensemencé par le matériel au plus tard tous les 511 blocs de 128
+/// bits : c'est bien un générateur cryptographique, et non une source
+/// brute. Mais sa force en bits n'est **pas vérifiée** ici (la taille de
+/// clé de ce `CTR_DRBG` n'est pas dans les passages relus, et dépend de la
+/// génération du processeur), il n'est pas vérifiable, et il est seul :
+/// une faiblesse ou une panne silencieuse de `RDRAND` est alors celle de
+/// toutes les clés de TLS. À ne pas livrer tel quel derrière un client
+/// HTTPS.
 pub trait SharedEntropy: Send + Sync + fmt::Debug {
     /// Remplit `out` entièrement, ou refuse.
     ///
@@ -155,8 +177,11 @@ pub static ALL_CIPHER_SUITES: &[SupportedCipherSuite] = &[
 ///
 /// Le groupe X25519 et l'aléa gardent `entropy` : ils sont alloués une fois
 /// par appel et vivent jusqu'à la fin du processus (`rustls` les veut
-/// `'static`). Appeler `provider` une fois, et partager le résultat
-/// (`Arc<CryptoProvider>`).
+/// `'static`). **Chaque appel perd donc 32 octets pour de bon** (deux
+/// `Box::leak` de 16 octets, voulus : sans `std` ni `unsafe`, rien d'autre
+/// ne donne une référence `'static` à une valeur née à l'exécution ; Miri
+/// les signale comme des fuites). Appeler `provider` une fois par
+/// processus, et partager le résultat (`Arc<CryptoProvider>`).
 #[must_use]
 pub fn provider(entropy: &'static dyn SharedEntropy) -> CryptoProvider {
     let kx: &'static kx::X25519 = Box::leak(Box::new(kx::X25519(entropy)));

@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.17.1"
+version = "0.18.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/silex-forge/onyx"
@@ -53,6 +53,12 @@ rsa = { version = "=0.10.0", default-features = false, features = ["encoding", "
 subtle = { version = "=2.6.1", default-features = false }
 # `onyx-rustls` : TLS 1.3 par `rustls`, sans fournisseur ni `std` ; les
 # certificats par `rustls-webpki` (voir docs/dependencies.md).
+# NE PAS CHANGER CETTE VERSION SANS RETRACER, dans la nouvelle, les appels
+# à `expand_block` et à `hmac_sign` (deux sites dans
+# `src/tls13/key_schedule.rs` en 0.23.49) : le pont HKDF d'`onyx-rustls`
+# arrête le processus s'ils reçoivent autre chose qu'une clé de la longueur
+# de l'empreinte, et rien d'autre que cette lecture ne dit qu'un pair ne
+# peut pas y mener (conditions et liste : docs/design/conception.md, N14).
 rustls = { version = "=0.23.49", default-features = false }
 rustls-pki-types = { version = "=1.16.0", default-features = false, features = ["alloc"] }
 zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }

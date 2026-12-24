@@ -27,12 +27,12 @@ use onyx_rustls::{
     SharedEntropy, TLS13_AES_128_GCM_SHA256, TLS13_AES_256_GCM_SHA384,
     TLS13_CHACHA20_POLY1305_SHA256,
 };
-use rustls::crypto::CryptoProvider;
+use rustls::crypto::{ActiveKeyExchange, CryptoProvider, SharedSecret, SupportedKxGroup};
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::sign::{CertifiedKey, SigningKey, SingleCertAndKey};
 use rustls::{
-    ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection,
-    SignatureAlgorithm, SignatureScheme, StreamOwned, SupportedCipherSuite,
+    ClientConfig, ClientConnection, HandshakeKind, NamedGroup, RootCertStore, ServerConfig,
+    ServerConnection, SignatureAlgorithm, SignatureScheme, StreamOwned, SupportedCipherSuite,
 };
 
 /// L'entropie de l'hôte, pour l'essai.
@@ -405,6 +405,197 @@ fn unknown_authority_refused() {
         error.to_string().contains("UnknownIssuer") || error.to_string().contains("BadSignature"),
         "{error}"
     );
+}
+
+// --- Les chemins qui mènent au pont HKDF, sans panique ---------------------
+//
+// `expand_block` sans clé et `hmac_sign` sous une clé d'une autre longueur
+// que l'empreinte arrêtent le processus (0.18.0). Leur inatteignabilité
+// tient à la lecture de `rustls` 0.23.49 ; les essais ci-dessous jouent en
+// plus, en mémoire, les chemins où le calendrier de clés fait autre chose
+// qu'une poignée simple : HelloRetryRequest, changement de clés, reprise
+// par ticket (PSK et binder). Une panique les ferait échouer.
+
+/// Porte les enregistrements d'un bout à l'autre jusqu'à ce que plus rien
+/// ne bouge.
+fn pump(client: &mut ClientConnection, server: &mut ServerConnection) {
+    loop {
+        let mut moved = false;
+        let mut wire = Vec::new();
+        while client.wants_write() {
+            client.write_tls(&mut wire).unwrap();
+        }
+        let mut rest = &wire[..];
+        while !rest.is_empty() {
+            moved = true;
+            server.read_tls(&mut rest).unwrap();
+            server.process_new_packets().unwrap();
+        }
+        let mut wire = Vec::new();
+        while server.wants_write() {
+            server.write_tls(&mut wire).unwrap();
+        }
+        let mut rest = &wire[..];
+        while !rest.is_empty() {
+            moved = true;
+            client.read_tls(&mut rest).unwrap();
+            client.process_new_packets().unwrap();
+        }
+        if !moved {
+            break;
+        }
+    }
+}
+
+/// Une connexion en mémoire, poignée de main faite.
+fn connect(
+    server: &Arc<ServerConfig>,
+    client: &Arc<ClientConfig>,
+) -> (ClientConnection, ServerConnection) {
+    let name = ServerName::try_from("localhost").unwrap();
+    let mut client = ClientConnection::new(client.clone(), name).unwrap();
+    let mut server = ServerConnection::new(server.clone()).unwrap();
+    pump(&mut client, &mut server);
+    assert!(!client.is_handshaking() && !server.is_handshaking());
+    (client, server)
+}
+
+/// `text` du client au serveur, puis sa réponse en retour.
+fn exchange(client: &mut ClientConnection, server: &mut ServerConnection, text: &[u8]) {
+    client.writer().write_all(text).unwrap();
+    pump(client, server);
+    let mut seen = vec![0u8; text.len()];
+    server.reader().read_exact(&mut seen).unwrap();
+    assert_eq!(seen, text);
+    server.writer().write_all(text).unwrap();
+    pump(client, server);
+    client.reader().read_exact(&mut seen).unwrap();
+    assert_eq!(seen, text);
+}
+
+/// Groupe d'essai : X25519 d'Onyx annoncé sous le nom de `secp256r1`, que
+/// le serveur ne connaît pas. Sa part de clé est ignorée, et le serveur
+/// demande X25519 par un HelloRetryRequest.
+#[derive(Debug)]
+struct Misnamed(&'static dyn SupportedKxGroup);
+
+impl SupportedKxGroup for Misnamed {
+    fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, rustls::Error> {
+        Ok(Box::new(MisnamedExchange(self.0.start()?)))
+    }
+
+    fn name(&self) -> NamedGroup {
+        NamedGroup::secp256r1
+    }
+}
+
+struct MisnamedExchange(Box<dyn ActiveKeyExchange>);
+
+impl ActiveKeyExchange for MisnamedExchange {
+    fn complete(self: Box<Self>, peer: &[u8]) -> Result<SharedSecret, rustls::Error> {
+        self.0.complete(peer)
+    }
+
+    fn pub_key(&self) -> &[u8] {
+        self.0.pub_key()
+    }
+
+    fn group(&self) -> NamedGroup {
+        NamedGroup::secp256r1
+    }
+}
+
+/// HelloRetryRequest : la transcription repart d'un `message_hash`, le
+/// calendrier de clés va au bout, des données passent dans les deux sens.
+#[test]
+fn hello_retry_request_reaches_application_data() {
+    let pki = pki(&TestKey::ed25519(), TestKey::p256());
+    for suite in [
+        TLS13_AES_128_GCM_SHA256,
+        TLS13_AES_256_GCM_SHA384,
+        TLS13_CHACHA20_POLY1305_SHA256,
+    ] {
+        let mut provider = onyx_rustls::provider(&URANDOM);
+        provider.cipher_suites = vec![suite];
+        let x25519 = provider.kx_groups[0];
+        let misnamed: &'static Misnamed = Box::leak(Box::new(Misnamed(x25519)));
+        provider.kx_groups = vec![misnamed, x25519];
+        let mut roots = RootCertStore::empty();
+        roots.add(pki.root.clone()).unwrap();
+        let client = Arc::new(
+            ClientConfig::builder_with_provider(Arc::new(provider))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        );
+        let (mut client, mut server) = connect(&server_config(&pki), &client);
+        assert_eq!(
+            client.handshake_kind(),
+            Some(HandshakeKind::FullWithHelloRetryRequest),
+            "{:?}",
+            suite.suite()
+        );
+        assert_eq!(
+            server.handshake_kind(),
+            Some(HandshakeKind::FullWithHelloRetryRequest)
+        );
+        exchange(&mut client, &mut server, b"apres le second ClientHello");
+    }
+}
+
+/// Changement de clés (KeyUpdate) demandé par chaque bout, plusieurs fois :
+/// chaque nouveau secret de trafic sort d'`expand_block`, et les données
+/// passent encore dans les deux sens.
+#[test]
+fn key_update_from_both_ends() {
+    let pki = pki(&TestKey::p256(), TestKey::ed25519());
+    for suite in [
+        TLS13_AES_128_GCM_SHA256,
+        TLS13_AES_256_GCM_SHA384,
+        TLS13_CHACHA20_POLY1305_SHA256,
+    ] {
+        let (mut client, mut server) =
+            connect(&server_config(&pki), &client_config(suite, &pki.root));
+        assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
+        for round in 0..3u8 {
+            client.refresh_traffic_keys().unwrap();
+            exchange(&mut client, &mut server, &[b'c', round]);
+            server.refresh_traffic_keys().unwrap();
+            exchange(&mut client, &mut server, &[b's', round]);
+        }
+    }
+}
+
+/// Reprise par ticket (possible ici parce que l'essai prend `rustls` avec
+/// `std` ; sans `std`, `Resumption::default()` la désactive) : le PSK sort
+/// d'`expand_block`, passe par `extract_from_secret`, et le binder par
+/// `hmac_sign`. La seconde connexion est bien une reprise, et va au bout.
+#[test]
+fn resumption_by_ticket() {
+    let pki = pki(&TestKey::ed25519(), TestKey::ed25519());
+    for suite in [
+        TLS13_AES_128_GCM_SHA256,
+        TLS13_AES_256_GCM_SHA384,
+        TLS13_CHACHA20_POLY1305_SHA256,
+    ] {
+        let server = server_config(&pki);
+        let client = client_config(suite, &pki.root);
+        let (mut first, mut first_server) = connect(&server, &client);
+        assert_eq!(first.handshake_kind(), Some(HandshakeKind::Full));
+        exchange(&mut first, &mut first_server, b"premiere connexion");
+        let (mut second, mut second_server) = connect(&server, &client);
+        assert_eq!(
+            second.handshake_kind(),
+            Some(HandshakeKind::Resumed),
+            "{:?}",
+            suite.suite()
+        );
+        assert_eq!(second_server.handshake_kind(), Some(HandshakeKind::Resumed));
+        exchange(&mut second, &mut second_server, b"connexion reprise");
+        second.refresh_traffic_keys().unwrap();
+        exchange(&mut second, &mut second_server, b"reprise, cles changees");
+    }
 }
 
 #[test]

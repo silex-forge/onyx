@@ -27,7 +27,7 @@ Depuis 0.3.0, chacune n'est tirée que par sa fonctionnalité (colonne
 | `aes` | =0.9.4 | MIT OR Apache-2.0 | `legacy` | AES, moteur « fixslice » sans table, ou instructions AES de l'hôte | aucun |
 | `aes-kw` | =0.3.1 | MIT OR Apache-2.0 | `legacy` | AES key wrap (RFC 3394) ; contrôle d'intégrité comparé comme un mot de 64 bits, sans `subtle` (lu et désassemblé, conception § 5.7) | aucun |
 | `aes-gcm` | =0.11.1 | Apache-2.0 OR MIT | `tls` | AES-128-GCM, AES-256-GCM des enregistrements | NCC Group, 2020, série ancienne seulement (même rapport que `chacha20poly1305`) |
-| `p256` | =0.14.0 | Apache-2.0 OR MIT | `tls` | P-256 (vérification ECDSA) ; la crate lirait aussi les points compressés et compacts, qu'Onyx refuse avant elle (0.17.1) | aucun (« never been independently audited », README) |
+| `p256` | =0.14.0 | Apache-2.0 OR MIT | `tls` | P-256 (vérification ECDSA) ; la crate lirait aussi les points compressés et compacts, qu'Onyx refuse avant elle (0.18.0) | aucun (« never been independently audited », README) |
 | `p384` | =0.14.0 | Apache-2.0 OR MIT | `tls` | P-384 (vérification ECDSA) | aucun (idem) |
 | `ecdsa` | =0.17.1 | Apache-2.0 OR MIT | `tls` | vérification ECDSA sur empreinte, signature DER | aucun (idem) |
 | `rsa` | =0.10.0 | MIT OR Apache-2.0 | `tls` | vérification RSA PKCS#1 v1.5 et RSA-PSS, clé `RSAPublicKey` DER | 2019, version ancienne ; failles trouvées depuis, dont RUSTSEC-2023-0071 (« Marvin », opérations à clé privée, qu'Onyx n'appelle pas), corrigées en 0.10 selon le README |
@@ -61,6 +61,16 @@ Sources de l'état d'audit : [conception,
 | `rustls-webpki` | 0.103.17 (par `rustls`) | ISC | validation des chemins de certificats, appelant la vérification d'Onyx | aucun bloc | aucun |
 | `untrusted` | 0.9.0 (par `rustls-webpki`) | ISC | lecture sûre d'entrées non fiables (DER) | aucun bloc | aucun |
 | `once_cell` | 1.21.4 (par `rustls`), `alloc` et `race` | MIT OR Apache-2.0 | cellules d'initialisation unique, atomiques | oui (`race`) | aucun |
+
+**Changer la version de `rustls` oblige à refaire une lecture** : le pont
+HKDF d'`onyx-rustls` arrête le processus si `expand_block` est appelé sans
+clé ou `hmac_sign` sous une clé d'une autre longueur que l'empreinte, et
+seule la trace des appels de `rustls` 0.23.49 (deux sites dans
+`src/tls13/key_schedule.rs`, lignes 807 et 907) établit qu'aucun pair ne
+peut y mener. La trace et ses conditions (TLS 1.3 seul, aucun PSK externe,
+reprise désactivée sans `std`) sont dans la
+[conception, N14](design/conception.md#n14--suites-de-la-relecture-de-sécurité-du-2026-12-24-0180) ;
+elles sont à retracer dans la nouvelle version avant de déplacer l'épingle.
 
 `subtle` et `zeroize`, que `rustls` tire aussi, sont déjà dans l'arbre
 d'Onyx. Le script de construction de `rustls` (`main` vide sans la

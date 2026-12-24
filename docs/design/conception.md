@@ -92,9 +92,9 @@ client active dans le même arbre (Cargo unifie les fonctionnalités).
 | `tls::record::RecordOpener` | sens reçu : `open(numéro, aad, en_place, étiquette)`, le numéro attendu seulement, avance après une étiquette juste seulement ; `Sequence` ou `Authentication` sinon |
 | `tls::hash::{hash, Transcript, Digest}` | SHA-256 et SHA-384 d'un tenant ou en flux, instantanés (`current`) ; `Digest` de 32 ou 48 octets, publique, comparable |
 | `tls::hash::HmacKey` | clé de HMAC (tas, effacée) ; `sign(morceaux)` → `MacTag`, `verify(morceaux, étiquette)` entière, à temps constant |
-| `tls::hash::MacTag` (0.17.1) | étiquette HMAC de 32 ou 48 octets : ni `PartialEq`, ni `Clone`, ni `Copy`, `Debug` muet ; `as_bytes()` pour l'émettre, `HmacKey::verify` pour la comparer |
+| `tls::hash::MacTag` (0.18.0) | étiquette HMAC de 32 ou 48 octets : ni `PartialEq`, ni `Clone`, ni `Copy`, `Debug` muet ; `as_bytes()` pour l'émettre, `HmacKey::verify` pour la comparer |
 | `tls::hash::Prk` | HKDF de RFC 5869 : `extract` (IKM vide refusée), `extract_from_zero_ikm` (le zéro du calendrier de TLS, nommé), `from_okm`, `expand(info, sortie)` (remise à zéro sur refus), `expand_to_secret`, `hmac` |
-| `tls::verify::verify_signature(schéma, clé, message, signature)` | vérification seulement : ECDSA P-256/P-384 (point SEC1 non compressé seulement depuis 0.17.1, DER strict, `s` haut accepté), Ed25519 strict, RSA PKCS#1 v1.5 et PSS (`RSAPublicKey` DER, 2 048 à 8 192 bits, exposant impair ≥ 3) ; `InvalidKey` ou `Signature` |
+| `tls::verify::verify_signature(schéma, clé, message, signature)` | vérification seulement : ECDSA P-256/P-384 (point SEC1 non compressé seulement depuis 0.18.0, DER strict, `s` haut accepté), Ed25519 strict, RSA PKCS#1 v1.5 et PSS (`RSAPublicKey` DER, 2 048 à 8 192 bits, exposant impair ≥ 3) ; `InvalidKey` ou `Signature` |
 | `aead::seal_detached`, `aead::open_detached` (0.17.0) | sur place, sans allouer : le tampon de l'appelant devient le chiffré, l'étiquette est rendue à part ; un refus d'ouverture remet le tampon à zéro |
 | `scrub_stack`, `SCRUB_BYTES` | réécrit 48 Kio de pile morte (par mots de 64 bits depuis 0.17.0), après chaque opération qui touche un secret |
 | `CryptoError` | refus sans donnée : la nature, jamais le détail |
@@ -344,7 +344,7 @@ tirage est borné à 65 536 octets.
 contenu ; accès mémoire dépendant des secrets.
 *Défense* : comparaisons par `subtle` ; ChaCha20, Poly1305, SHA-2 et
 BLAKE2 sont sans table indexée par secret. Une étiquette HMAC de TLS
-(`tls::hash::MacTag`, 0.17.1) n'offre pas `==` : seule `HmacKey::verify`
+(`tls::hash::MacTag`, 0.18.0) n'offre pas `==` : seule `HmacKey::verify`
 la compare. Exception lue et acceptée : le contrôle d'intégrité d'`aes-kw`
 0.3.1 (`kw.rs`, `unwrap_key_trusted`) n'emploie pas `subtle` ; il compare
 les huit octets d'un seul tenant, comme deux entiers de 64 bits
@@ -508,7 +508,8 @@ toute version 1.0.**
 
 Le 2026-12-24, le code propre d'Onyx 0.17.0 (`onyx-crypto/src`,
 `onyx-rustls/src`) a été relu en entier par un relecteur indépendant du
-projet, en lecture seule ; ses constats et leurs suites sont en N14. Ce
+projet, en lecture seule ; ses constats et leurs suites sont en N14, et le
+diff des correctifs a été relu à son tour avant publication. Ce
 n'est **pas** l'audit exigé ci-dessus : ni tiers extérieur, ni rapport
 publié, et les primitives des dépendances n'ont été lues que par extraits,
 là où un constat en dépendait.
@@ -761,7 +762,7 @@ sans rien y ajouter. Les choix :
   `hmac_sign`), le fournisseur **arrête le processus** (panique) plutôt
   que de rendre une valeur que le pair saurait calculer : sans clé pour
   `expand_block`, sous une clé d'une autre longueur que l'empreinte pour
-  `hmac_sign` (0.17.1, N14 ; jusqu'en 0.17.0 : un bloc vide, puis le HMAC
+  `hmac_sign` (0.18.0, N14 ; jusqu'en 0.17.0 : un bloc vide, puis le HMAC
   d'une clé vide). `rustls` fait de même sur une expansion refusée.
 - **Aucun secret ne sort** : `extract_keys` (kTLS, export) refuse.
 - **Aucune clé privée** : le `KeyProvider` refuse ; un serveur ou un
@@ -773,8 +774,9 @@ sans rien y ajouter. Les choix :
   `Sync`, que `rustls` exige) : la source ne sort jamais telle quelle.
   Rien ne s'accumule d'un tirage à l'autre : chaque aléa et chaque clé
   X25519 ne valent que les 64 octets que la source vient de rendre.
-  L'exigence est écrite sur le trait (0.17.1, N14) : la sortie d'un
-  générateur cryptographique du système, jamais une source brute.
+  L'exigence est écrite sur le trait (0.18.0, N14) : la sortie d'un
+  générateur cryptographique, jamais une source brute ; `RDRAND` seul
+  est toléré pour l'essai, pas conforme.
 - **Preuve** : poignées de main réelles client–serveur, toutes deux sur ce
   fournisseur (aucune autre pile sans C n'est disponible pour l'autre
   bout) ; la symétrie qui masquerait une erreur commune est levée par les
@@ -786,7 +788,7 @@ porte des blocs `extern`, que le contrôle « aucun C » refuse) : l'essai
 écrit son DER lui-même ; `rustls-rustcrypto` (fournisseur tiers, autres
 versions des primitives, hors de la porte d'Onyx).
 
-### N14 — Suites de la relecture de sécurité du 2026-12-24 (0.17.1)
+### N14 — Suites de la relecture de sécurité du 2026-12-24 (0.18.0)
 
 Une relecture indépendante du code propre d'Onyx 0.17.0 (lecture seule,
 rien de rejoué) n'a trouvé aucun défaut grave ni moyen, trois mineurs et
@@ -801,6 +803,47 @@ dépendances épinglées et par un essai.
   toute valeur fixe est calculable par le pair, et le pont n'a ni secret
   ni aléa sous la main (les suites sont des statiques) ; une étiquette
   vide, que `rustls` comparerait égale à un `Finished` vide.
+  *Portée* : chez un client construit avec `panic = "abort"`, l'arrêt
+  tue le service qui porte TLS, donc tout son réseau. Ce n'est acceptable
+  que parce qu'aucun pair ne peut y mener ; **cette inatteignabilité est
+  une lecture de `rustls` 0.23.49, à retracer à chaque changement de
+  version de `rustls`** (rappel à côté de l'épingle, dans `Cargo.toml`, et
+  dans les [dépendances](../dependencies.md)). La trace, dans
+  `src/tls13/key_schedule.rs` :
+
+  | Appel de `rustls` | Site | Ce qui y arrive | Pourquoi la longueur est celle de l'empreinte |
+  |---|---|---|---|
+  | `expand_block` | `:907` (`hkdf_expand_label_block`), seul site | un expandeur né d'`extract_*` ou d'`expander_for_okm` | voir les trois lignes suivantes : aucun n'est sans clé |
+  | `hmac_sign` | `:807` (`sign_verify_data` : `Finished` et binder), seul site | la clé `finished`, rendue par `expand_block` | un bloc d'`expand_block` a toujours la longueur de l'empreinte |
+  | `extract_from_zero_ikm` | `:659`, `:674` | aucune matière | rend toujours une clé |
+  | `extract_from_secret` | `:649` (PSK), `:683` (secret ECDHE) | PSK de reprise ; secret X25519 | PSK : sorti d'`expand_block` de la même empreinte (`derive_ticket_psk`) ; X25519 : 32 octets, nul refusé par Onyx |
+  | `extract_from_secret` (ECH) | `:219`, `:954` | l'aléa du `ClientHello` intérieur | 32 octets, jamais vide ; ECH n'est pas offert (aucune suite HPKE dans le fournisseur) ; l'expansion y passe par `expand_slice`, qui sait refuser |
+  | `expander_for_okm` | huit sites (`:628` à `:859`), deux de plus dans les essais de `rustls` | des blocs rendus par `expand_block` de la même suite | longueur de l'empreinte |
+
+  Les **conditions** dont cette trace dépend, à revérifier avec elle :
+  TLS 1.3 seul (`rustls` pris sans `tls12`, trois suites, `quic: None`) ;
+  X25519 seul groupe ; **aucun PSK externe** (`rustls` 0.23 n'en offre
+  pas) ; **reprise** : la suite reprise doit avoir la même empreinte, un
+  ticket ne peut pas porter une clé d'une autre longueur
+  (`Tls13ClientSessionValue::new` est `pub(crate)`), et sans `std`
+  `Resumption::default()` est `disabled()` (`client/client_conn.rs`) :
+  dans l'image de Silex la reprise n'existe pas ; HelloRetryRequest ne
+  change ni la suite ni les longueurs. *Essais* (0.18.0, sur l'hôte, en
+  mémoire, pour les trois suites) : une poignée avec HelloRetryRequest,
+  des changements de clés (KeyUpdate) demandés par les deux bouts, et une
+  reprise par ticket suivie d'un changement de clés vont au bout sans
+  arrêt. Ils montrent que ces chemins passent ; ils ne remplacent pas la
+  trace (un essai ne prouve pas qu'aucun message hostile n'y mène).
+  *Chemin restant, non distant, côté serveur* : un serveur `rustls` qui
+  reprend une session demande son secret au magasin de sessions ou au
+  déchiffreur de tickets **de l'intégrateur** (`msgs/persist.rs`,
+  `server/tls13.rs:108-120`) ; un secret **vide** rendu par ce magasin
+  (corrompu, ou déchiffreur sans authentification) mène à `expand_block`
+  sans clé, donc à l'arrêt. Jusqu'en 0.17.0 ce même chemin rendait un
+  binder calculable par tous : l'arrêt est strictement meilleur. **Onyx
+  ne fournit pas de serveur TLS** (aucune clé privée, pas de magasin de
+  sessions, pas de déchiffreur de tickets) et Silex n'en a pas : qui en
+  monterait un sur ce fournisseur répond de son magasin.
 - **Étiquette HMAC comparable (vrai, corrigé).** `HmacKey::sign` et
   `Prk::hmac` rendaient un `Digest`, comparable par `==` et copiable.
   *Décision* : un type à part, `MacTag`. *Écarté* : l'effacer à la
@@ -813,6 +856,33 @@ dépendances épinglées et par un essai.
   l'accumulation ne protège que d'une source bonne au démarrage puis
   défaillante, ce qui est le rôle du générateur du système. *Décision* :
   l'exigence est écrite sur `SharedEntropy`.
+
+  **Exigence à tenir avant tout client HTTPS livré dans l'image**
+  (proposition de la relecture du diff, adoptée ; elle vit dans
+  l'assemblage ou dans un service du système, pas dans Onyx, qui n'a ni
+  verrou ni accès au matériel). Aujourd'hui la seule `SharedEntropy` de
+  Silex est celle de la sonde d'essai de l'assemblage : `RDRAND` seul, à
+  chaque tirage. Chaque clé X25519 et chaque aléa de TLS valent donc
+  exactement `RDRAND`, source matérielle unique, non vérifiable, sans
+  mélange : toléré tant que cela reste dans une construction d'essai,
+  pas au-delà. Ce qu'il faut derrière `SharedEntropy` :
+
+  1. un **générateur persistant** pour la vie du processus (clé ChaCha20,
+     effacement de la clé à chaque sortie : la construction de
+     `rng::Generator`, gardé au lieu d'être recréé) ;
+  2. **ensemencé au démarrage par plusieurs sources mêlées** par une
+     empreinte : `RDSEED` s'il est annoncé, `RDRAND`, une graine gardée
+     sur le volume et réécrite à chaque démarrage, et de la gigue
+     (compteur de cycles, instants d'interruption) ;
+  3. **`RDRAND` frais mêlé à chaque tirage** : `RDRAND` seul ne suffit
+     alors plus à prédire, et sa panne ne suffit plus à casser ;
+  4. **un refus** tant que l'ensemencement initial n'a pas eu lieu.
+
+  *Essai qui le montrera* : devant un `RDRAND` simulé rendant une suite
+  connue, deux démarrages donnent des `ClientHello.random` différents,
+  grâce à la graine du volume. Point favorable déjà vrai : un `RDRAND`
+  défectueux qui rend une constante est refusé par les contrôles de santé
+  d'Onyx (répétition), échec fermé.
 - **Points ECDSA compressés (vrai, corrigé).** `sec1` 0.8.1 lit les formes
   `02`, `03` (compressée) et `05` (compacte), `primeorder` 0.14.0 les
   décompresse. *Décision* : `04 ‖ x ‖ y` seulement, la seule forme que
@@ -831,6 +901,26 @@ dépendances épinglées et par un essai.
   qui le relâcherait, n'est pas dans l'arbre).
 - **`aes-kw` (ni `subtle`, ni fuite partielle, rien à corriger).** Voir
   § 5.7.
+
+*Miri et `onyx-rustls`.* La crate n'est pas dans la matrice Miri de la CI
+(ses poignées de main ouvrent des connexions TCP, que l'interpréteur ne
+joue pas). Jouée à la main le 2026-12-24 sur les essais de `fournisseur`
+(avec `-Zmiri-disable-isolation`, pour lire l'aléa de l'hôte) : **17
+essais verts, aucun comportement indéfini signalé, puis 12 fuites de 16
+octets signalées et un code de retour 1**. Ce n'est donc pas « Miri
+vert ». Les douze fuites sont les deux `Box::leak` voulus de `provider()`
+(le groupe X25519 et l'aléa, que `rustls` veut `'static`), six appels dans
+ces essais. *Écarté* : les retirer. Sans `std` (`OnceLock`) ni `unsafe`,
+une référence `'static` à une valeur née à l'exécution ne s'obtient que
+par une fuite ; une cellule statique ne garderait que la première source
+passée à `provider()`, et changerait son interface. La consigne reste :
+un appel par processus (32 octets perdus par appel).
+
+*Rupture d'interface.* Types de retour de `sign` et `hmac`, clé ECDSA
+compressée refusée, arrêt du pont : la version est mineure (0.18.0), pas
+un correctif. Aucun client de Silex n'appelait ces interfaces (vérifié
+par la relecture sur Tourmaline, Ardoise, Obsidienne et l'assemblage, qui
+épinglent tous Onyx par révision).
 
 
 Consultées le 2026-12-11.

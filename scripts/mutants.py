@@ -283,7 +283,7 @@ MUTANTS = [
     m("tls : clé RSA de 1 024 bits acceptée", "tls/verify.rs",
       "(RSA_MIN_BITS..=RSA_MAX_BITS).contains(&bits)", "(1024..=RSA_MAX_BITS).contains(&bits)",
       T_TLS),
-    # --- audit du 2026-12-24 (0.17.1).
+    # --- audit du 2026-12-24 (0.18.0).
     m("tls : clé ECDSA compressée acceptée", "tls/verify.rs",
       "    if public_key.first() != Some(&SEC1_UNCOMPRESSED) {", "    if false {", T_TLS),
     m("tls : étiquette HMAC comparable par ==", "tls/hash.rs",

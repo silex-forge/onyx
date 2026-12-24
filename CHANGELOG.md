@@ -4,23 +4,35 @@
 > de HKDF est encadré et **toutes les clés dérivées par `hkdf_sha512`
 > changent** (comme en 0.4.0). Voir l'entrée 0.11.0.
 
-## 0.17.1 — 2026-12-24 · « Relu, tranché »
+## 0.18.0 — 2026-12-24 · « Relu, tranché »
+
+**Rupture d'interface** (famille `tls` d'`onyx-crypto` et `onyx-rustls`
+seulement ; les autres familles ne changent pas) :
+
+- `tls::hash::HmacKey::sign` et `Prk::hmac` rendent un **`MacTag`**
+  (nouveau type public) et non plus un `Digest` : `as_bytes()` reste ;
+  `==`, `Clone` et `Copy` disparaissent. Un appelant qui range le résultat
+  dans un `Digest`, le compare ou le copie ne se compile plus ; pour
+  comparer, `HmacKey::verify`.
+- `tls::verify::verify_signature` **refuse une clé ECDSA compressée ou
+  compacte** (`InvalidKey`) : une clé `02`/`03 ‖ x` qui vérifiait ne
+  vérifie plus.
+- `onyx-rustls` **arrête le processus** (panique) là où il rendait un bloc
+  vide (voir O1).
+
+Aucun client de Silex n'est touché : ni Tourmaline, ni Ardoise, ni
+Obsidienne, ni l'assemblage n'appellent ces interfaces, et tous épinglent
+Onyx par révision. Cette version s'est d'abord appelée 0.17.1 dans la
+branche de travail, jamais publiée sous ce numéro : une rupture
+d'interface est une version mineure.
 
 Suites de la relecture de sécurité indépendante du 2026-12-24 (code propre
 d'Onyx 0.17.0 lu en entier, en lecture seule : aucun défaut grave ni moyen,
-trois mineurs, trois points à vérifier). Chaque constat est tranché par la
-lecture des dépendances épinglées et par un essai ; rien n'est reporté.
-Détail et décisions : conception, N14.
-
-**Trois changements visibles par les clients** (aucun n'atteint Tourmaline
-ni l'assemblage tels qu'ils emploient Onyx aujourd'hui) :
-
-- `tls::hash::HmacKey::sign` et `Prk::hmac` rendent un **`MacTag`** et non
-  plus un `Digest` : `as_bytes()` reste, `==`, `Clone` et `Copy`
-  disparaissent ;
-- `tls::verify::verify_signature` **refuse une clé ECDSA compressée**
-  (`InvalidKey`) ;
-- `onyx-rustls` **panique** là où il rendait un bloc vide (voir O1).
+trois mineurs, trois points à vérifier), puis de la relecture du diff des
+correctifs (aucun défaut de sécurité ; version, texte de `SharedEntropy`,
+essais et rappels demandés). Chaque constat est tranché par la lecture des
+dépendances épinglées et par un essai ; rien n'est reporté. Détail et
+décisions : conception, N14.
 
 Constat par constat :
 
@@ -36,6 +48,21 @@ Constat par constat :
   est calculable par le pair, une étiquette vide égale un `Finished`
   vide) et le pont n'a ni secret ni aléa sous la main. Essais vus rouges
   (quatre « did not panic » contre l'ancien pont), deux mutants.
+  **L'inatteignabilité de cet arrêt est une lecture de `rustls` 0.23.49, à
+  retracer à chaque changement de version de `rustls`** : c'est écrit à
+  côté de l'épingle (`Cargo.toml`), dans les dépendances et dans la
+  conception (N14), avec les deux sites d'appel (`key_schedule.rs`,
+  lignes 807 et 907) et les conditions (TLS 1.3 seul, aucun PSK externe,
+  reprise désactivée sans `std`). Nouveaux essais, en mémoire, pour les
+  trois suites : poignée avec **HelloRetryRequest** (un groupe d'essai
+  mal nommé force le second `ClientHello`), **changements de clés**
+  (KeyUpdate) demandés par les deux bouts, **reprise par ticket** (PSK
+  et binder ; possible parce que l'essai prend `rustls` avec `std`)
+  suivie d'un changement de clés : tous vont au bout sans arrêt. Côté
+  serveur, un chemin non distant reste, et il est dit : un secret de
+  session **vide** rendu par le magasin de sessions de l'intégrateur mène
+  à l'arrêt (avant : à un binder calculable par tous). Onyx ne fournit
+  pas de serveur TLS.
 - **O2, étiquette HMAC comparable en temps variable (vrai, corrigé).**
   Nouveau type `tls::hash::MacTag` : ni `PartialEq`, ni `Clone`, ni
   `Copy`, `Debug` muet. `Digest` (empreinte, publique) garde les siens.
@@ -52,7 +79,20 @@ Constat par constat :
   brute ni périodique, jamais rejouée, un refus plutôt qu'un repli. Essai
   de caractérisation (source qui alterne deux réponses : aucun tirage
   répété dans le processus) ; pas d'essai rouge possible pour une
-  exigence écrite.
+  exigence écrite. Le seuil est dit exactement : la force qu'on attend de
+  la connexion (128 bits pour X25519 et les suites à clé de 128 bits),
+  parce que la force d'un tirage est celle de la source à cet instant.
+  **`RDRAND` seul**, ce que fait la sonde d'essai de l'assemblage, est
+  **toléré pour l'essai, pas conforme** : c'est un générateur
+  cryptographique (`CTR_DRBG` sur AES, réensemencé au plus tard tous les
+  511 blocs de 128 bits : guide DRNG d'Intel, révision 2.1, § 3.2.3, relu
+  ce jour), mais sa force en bits n'est pas vérifiée ici, il n'est pas
+  vérifiable et il est seul. La mention d'un service `entropy`, qui
+  n'existe pas, est retirée. **Exigence à tenir avant tout client HTTPS
+  livré dans l'image**, écrite en conception (N14) et demandée à
+  l'assemblage : générateur persistant, ensemencé par plusieurs sources
+  mêlées (`RDSEED`, `RDRAND`, graine sur le volume, gigue), `RDRAND`
+  frais à chaque tirage, refus tant qu'il n'est pas ensemencé.
 - **ECDSA, points compressés (vrai, corrigé).** `sec1` 0.8.1 lit les
   formes `02`, `03` et `05`, `primeorder` 0.14.0 les décompresse : la clé
   compressée d'un vecteur valide de Wycheproof vérifiait sa signature
@@ -85,10 +125,20 @@ dépôt ; la non-atteignabilité d'O1 repose toujours sur la lecture de
 `rustls` 0.23.49, mais n'est plus une condition de sûreté.
 
 Porte : fmt, clippy, tests, mutants (90, dont les quatre nouveaux),
-fonctionnalités, `no_std`, aucun C, fuzzing et Miri par les commandes de
-la CI ; un test de plus ignoré sous Miri, avec sa raison
+fonctionnalités, `no_std`, aucun C, fuzzing, et Miri d'`onyx-crypto`, par
+les commandes de la CI dans un clone neuf, sur la seconde machine ; un
+test de plus ignoré sous Miri, avec sa raison
 (`ecdsa_high_and_low_s_are_both_accepted` : ECDSA dépasse le plafond de
 l'interpréteur, comme les vecteurs de Wycheproof).
+
+Miri et `onyx-rustls` (hors de la matrice de la CI, joué à la main sur les
+essais de `fournisseur`) : **17 essais verts, aucun comportement indéfini
+signalé, 12 fuites de 16 octets signalées, code de retour 1**. Ce n'est
+pas « Miri vert ». Les fuites sont les deux `Box::leak` voulus de
+`provider()` (six appels dans ces essais), gardés : sans `std` ni
+`unsafe`, rien d'autre ne donne à `rustls` les références `'static`
+qu'il exige. `provider()` le dit désormais : 32 octets perdus par appel,
+un appel par processus.
 
 ## 0.17.0 — 2026-12-22 · « Sceller sur place »
 

@@ -19,6 +19,18 @@
 //!   d'une clé vide, soit un `Finished` que n'importe qui signe (audit du
 //!   2026-12-24, O1 ; non atteignable alors, mais par les seuls invariants
 //!   de `rustls`).
+//!
+//! **À retracer à chaque changement de version de `rustls`.** Que ces deux
+//! arrêts soient hors d'atteinte d'un pair a été établi par la lecture de
+//! `rustls` 0.23.49 (`src/tls13/key_schedule.rs`) : `expand_block` n'a
+//! qu'un site d'appel (`hkdf_expand_label_block`, ligne 907), `hmac_sign`
+//! qu'un aussi (`sign_verify_data`, ligne 807 : `Finished` et binder), et
+//! les clés qui y arrivent sont des blocs de la longueur de l'empreinte
+//! parce que : TLS 1.3 seul, X25519 seul (secret de 32 octets, nul
+//! refusé), aucun PSK externe, et une reprise dont le PSK sort lui-même
+//! d'`expand_block` de la même empreinte (et que `rustls` désactive sans
+//! `std`). La liste complète est dans la conception (N14) ; elle est à
+//! refaire, pas à supposer, quand l'épingle de `Cargo.toml` bouge.
 
 use alloc::boxed::Box;
 

@@ -6,7 +6,8 @@ système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
 ses projets portent des noms de pierres et vivent sous
 [`silex-forge`](https://github.com/silex-forge).
 
-**État : 0.17.1 — suites de la relecture de sécurité du 2026-12-24 :
+**État : 0.18.0 — suites de la relecture de sécurité du 2026-12-24,
+avec une rupture d'interface (famille `tls` et `onyx-rustls` seulement) :
 le pont HKDF d'`onyx-rustls` s'arrête au lieu de rendre un bloc vide, une
 étiquette HMAC (`tls::hash::MacTag`) ne se compare plus par `==`, une clé
 ECDSA compressée est refusée, et l'exigence faite à la source d'entropie
@@ -66,8 +67,8 @@ jamais été audités. `argon2`, `hkdf`, `sha2`, `subtle`, `zeroize`,
 n'a jamais été audité par un tiers. Son code propre (0.17.0) a été relu en
 entier le 2026-12-24 par un relecteur indépendant du projet, en lecture
 seule : aucun défaut grave ni moyen, trois mineurs et trois points à
-vérifier, tous tranchés en 0.17.1 (voir la
-[conception, N14](docs/design/conception.md#n14--suites-de-la-relecture-de-sécurité-du-2026-12-24-0171)) ;
+vérifier, tous tranchés en 0.18.0 (voir la
+[conception, N14](docs/design/conception.md#n14--suites-de-la-relecture-de-sécurité-du-2026-12-24-0180)) ;
 ce n'est pas un audit publié, et les primitives des dépendances n'y ont
 été lues que par extraits.
 
@@ -269,7 +270,7 @@ Ce qui compense, sans remplacer un audit :
   séparation de domaine à la dérivation, pas le type, qui sépare les
   usages.
 
-## Ce qu'il y a dedans (0.17.1)
+## Ce qu'il y a dedans (0.18.0)
 
 Chaque famille est une fonctionnalité Cargo ; **aucune n'est active par
 défaut**.
@@ -283,7 +284,7 @@ défaut**.
 | `sign` | `sign` | Ed25519 strict, sous domaine, de forme hybride | `ed25519-dalek` =3.0.0, `curve25519-dalek` =5.1.0 |
 | `random` | `rng` | `EntropySource`, fournie par l'appelant ; `Generator` (ChaCha20), d'où sortent clés et nonces | `chacha20` =0.10.2 |
 | `legacy` | `legacy` | **pour les protocoles anciens qui les imposent seulement** (WPA2) : SHA-1, HMAC-SHA1 et sa vérification tronquée à temps constant, PBKDF2-HMAC-SHA1, AES-128 et AES-256 key wrap (RFC 3394) | `sha1` =0.11.0, `hmac` =0.13.0, `pbkdf2` =0.13.0, `aes` =0.9.4, `aes-kw` =0.3.1 |
-| `tls` (active `random` et `sign`) | `tls` | primitives de TLS 1.3 : X25519 (`kx`) ; enregistrements AES-128-GCM, AES-256-GCM et ChaCha20-Poly1305 à nonce dérivé du numéro (`record`) ; SHA-256, SHA-384, transcription, HMAC (étiquette `MacTag`, sans `==`, 0.17.1), HKDF (`hash`) ; vérification seulement d'ECDSA P-256 et P-384 (clé non compressée seulement, 0.17.1), Ed25519, RSA PKCS#1 v1.5 et RSA-PSS (`verify`) | `curve25519-dalek`, `aes-gcm` =0.11.1, `chacha20poly1305`, `sha2`, `hmac`, `hkdf`, `p256` =0.14.0, `p384` =0.14.0, `ecdsa` =0.17.1, `rsa` =0.10.0 |
+| `tls` (active `random` et `sign`) | `tls` | primitives de TLS 1.3 : X25519 (`kx`) ; enregistrements AES-128-GCM, AES-256-GCM et ChaCha20-Poly1305 à nonce dérivé du numéro (`record`) ; SHA-256, SHA-384, transcription, HMAC (étiquette `MacTag`, sans `==`, 0.18.0), HKDF (`hash`) ; vérification seulement d'ECDSA P-256 et P-384 (clé non compressée seulement, 0.18.0), Ed25519, RSA PKCS#1 v1.5 et RSA-PSS (`verify`) | `curve25519-dalek`, `aes-gcm` =0.11.1, `chacha20poly1305`, `sha2`, `hmac`, `hkdf`, `p256` =0.14.0, `p384` =0.14.0, `ecdsa` =0.17.1, `rsa` =0.10.0 |
 | (socle) | `secret` | `Key32`, `Key16`, `SecretBytes`, `Domain`, `scrub_stack`, `CryptoError` | `zeroize` =1.9.2 |
 
 À côté, la crate **`onyx-rustls`** (`no_std` + `alloc`, sans `unsafe`) est
@@ -297,14 +298,28 @@ d'Onyx neuf par tirage, et un `KeyProvider` qui refuse toute clé privée.
 Ni TLS 1.2, ni autre groupe, ni export des secrets de trafic.
 
 **Ce que le fournisseur exige de qui l'emploie** : la `SharedEntropy`
-qu'on lui donne doit être la sortie d'un générateur cryptographique du
-système, jamais une source brute. Rien ne s'accumule d'un tirage à
-l'autre : chaque aléa et chaque clé X25519 ne valent que les 64 octets
-que la source vient de rendre (l'exigence complète est écrite sur le
-trait). Et il **arrête le processus** (panique) si `rustls` lui demandait
-un bloc HKDF sans clé ou un HMAC sous une clé d'une autre longueur que
-l'empreinte : `rustls` 0.23.49 ne le fait pas, et aucune valeur de repli
-ne serait sûre.
+qu'on lui donne doit être la sortie d'un générateur cryptographique,
+jamais une source brute. Rien ne s'accumule d'un tirage à l'autre : chaque
+aléa et chaque clé X25519 valent exactement ce que vaut la source à cet
+instant (l'exigence complète est écrite sur le trait). `RDRAND` seul, ce
+que fait la sonde d'essai de Silex, est toléré pour l'essai et **pas
+conforme** : avant tout client HTTPS livré, il faut un générateur
+persistant ensemencé par plusieurs sources (conception, N14).
+
+Il **arrête le processus** (panique) si `rustls` lui demandait un bloc
+HKDF sans clé ou un HMAC sous une clé d'une autre longueur que
+l'empreinte : aucune valeur de repli ne serait sûre. Qu'aucun pair ne
+puisse y mener tient à une lecture de `rustls` 0.23.49, **à refaire à
+chaque changement de version de `rustls`** ; des poignées avec
+HelloRetryRequest, changement de clés et reprise par ticket passent sans
+arrêt. Onyx ne fournit pas de serveur TLS : qui en monte un répond de son
+magasin de sessions (un secret de session vide y mènerait).
+
+Chaque appel à `provider()` perd 32 octets pour de bon (deux `Box::leak`
+voulus, que `rustls` impose sans `std`) : l'appeler une fois par
+processus. Sous Miri, les essais du fournisseur passent (17 verts, aucun
+comportement indéfini) mais ces fuites sont signalées et le code de retour
+est 1 ; la crate n'est pas dans la matrice Miri de la CI.
 
 La suite, client par client (chiffrement par étendue pour Ardoise : l'interface
 détachée est livrée en 0.17.0 ; hachage de mot de passe stockable

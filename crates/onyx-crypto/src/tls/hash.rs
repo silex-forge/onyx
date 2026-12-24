@@ -304,6 +304,10 @@ impl Prk {
             salt
         };
         let mut key = SecretBytes::new(alloc::vec![0u8; algorithm.output_len()]);
+        // Seul endroit où un `MacTag` porte un secret (HKDF-Extract est un
+        // HMAC), en exception à la règle écrite sur le type : il ne sort
+        // pas d'ici, est copié dans la clé du tas, effacé à la main, et
+        // son cadre est balayé.
         scrubbed(|| {
             let mut prk = hmac(algorithm, salt, &[ikm]);
             for (k, p) in key.expose_mut().iter_mut().zip(prk.as_bytes()) {
