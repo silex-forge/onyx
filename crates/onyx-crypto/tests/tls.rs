@@ -230,7 +230,51 @@ fn hkdf_refusals() {
     prk.expand(&[b"x"], &mut out).unwrap();
     let secret = prk.expand_to_secret(&[b"x"], 48).unwrap();
     assert_eq!(secret.expose(), &out[..48]);
-    assert_eq!(prk.hmac(&[b"m"]), HmacKey::new(sha, &[1; 48]).sign(&[b"m"]));
+    assert_eq!(
+        prk.hmac(&[b"m"]).as_bytes(),
+        HmacKey::new(sha, &[1; 48]).sign(&[b"m"]).as_bytes()
+    );
+}
+
+/// Refus à la compilation si le type de la valeur implémente `PartialEq` :
+/// les deux implémentations s'appliquent alors, et `A` devient ambigu.
+trait NotComparable<A> {
+    fn not_comparable(&self) {}
+}
+impl<T: ?Sized> NotComparable<()> for T {}
+struct Comparable;
+impl<T: ?Sized + PartialEq> NotComparable<Comparable> for T {}
+
+/// De même si le type implémente `Clone` (donc `Copy`).
+trait NotClonable<A> {
+    fn not_clonable(&self) {}
+}
+impl<T: ?Sized> NotClonable<()> for T {}
+struct Clonable;
+impl<T: Clone> NotClonable<Clonable> for T {}
+
+/// Audit du 2026-12-24 (O2) : une étiquette HMAC n'est pas une empreinte.
+/// Elle ne se compare pas par `==` (temps variable : `HmacKey::verify` est
+/// la seule comparaison offerte), ne se copie pas, et ne s'imprime pas.
+/// Avant 0.17.1, `sign` et `hmac` rendaient un `Digest` comparable et
+/// copiable : ce test ne se compilait pas.
+#[test]
+fn mac_tag_is_neither_comparable_nor_copyable_nor_printed() {
+    for algorithm in [HashAlgorithm::Sha256, HashAlgorithm::Sha384] {
+        let key = [0x5au8; 48];
+        let key = &key[..algorithm.output_len()];
+        let signed = HmacKey::new(algorithm, key).sign(&[b"m"]);
+        signed.not_comparable();
+        signed.not_clonable();
+        let derived = Prk::from_okm(algorithm, key).unwrap().hmac(&[b"m"]);
+        derived.not_comparable();
+        derived.not_clonable();
+        assert_eq!(signed.as_bytes().len(), algorithm.output_len());
+        assert_eq!(signed.as_bytes(), derived.as_bytes());
+        assert_eq!(format!("{signed:?}"), "MacTag(…)");
+        // L'empreinte, publique, reste comparable et imprimable.
+        assert_eq!(hash(algorithm, b"m"), hash(algorithm, b"m"));
+    }
 }
 
 // ---- Enregistrements ------------------------------------------------------
@@ -427,6 +471,147 @@ fn ed25519_rfc8032_test_2() {
         verify_signature(scheme, &identity, &[0x72], &signature),
         Err(CryptoError::InvalidKey)
     );
+}
+
+/// Wycheproof, `ecdsa_secp256r1_sha256_test.json` et
+/// `ecdsa_secp384r1_sha384_test.json`, vecteur 2 (« pseudorandom
+/// signature », valide) : clé non compressée, message `4d7367`, signature
+/// DER, ordre `n` du groupe. Dans les deux, `s` dépasse `n / 2`.
+struct EcdsaVector {
+    scheme: SignatureScheme,
+    key: &'static str,
+    signature: &'static str,
+    order: &'static str,
+}
+
+const ECDSA_MESSAGE: [u8; 3] = [0x4d, 0x73, 0x67];
+
+const ECDSA_VECTORS: [EcdsaVector; 2] = [
+    EcdsaVector {
+        scheme: SignatureScheme::EcdsaP256Sha256,
+        key: "0404aaec73635726f213fb8a9e64da3b8632e41495a944d0045b522eba7240fad5
+              87d9315798aaa3a5ba01775787ced05eaaf7b4e09fc81d6d1aa546e8365d525d",
+        signature: "30450220530bd6b0c9af2d69ba897f6b5fb59695cfbf33afe66dbadcf5b8d2a2a6538e23
+                    022100d85e489cb7a161fd55ededcedbf4cc0c0987e3e3f0f242cae934c72caa3f43e9",
+        order: "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+    },
+    EcdsaVector {
+        scheme: SignatureScheme::EcdsaP384Sha384,
+        key: "0429bdb76d5fa741bfd70233cb3a66cc7d44beb3b0663d92a8136650478bcefb61
+              ef182e155a54345a5e8e5e88f064e5bc9a525ab7f764dad3dae1468c2b419f3b
+              62b9ba917d5e8c4fb1ec47404a3fc76474b2713081be9db4c00e043ada9fc4a3",
+        signature: "3066023100d7143a836608b25599a7f28dec6635494c2992ad1e2bbeecb7ef601a9c01746e
+                    710ce0d9c48accb38a79ede5b9638f3402310080f9e165e8c61035bf8aa7b5533960e46dd0
+                    e211c904a064edb6de41f797c0eae4e327612ee3f816f4157272bb4fabc9",
+        order: "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf
+                581a0db248b0a77aecec196accc52973",
+    },
+];
+
+/// Audit du 2026-12-24 : la clé d'un certificat n'est lue que sous sa
+/// forme non compressée (`04 ‖ x ‖ y`). `p256` et `p384` liraient aussi la
+/// forme compressée (`02`/`03 ‖ x`) et la forme compacte (`05 ‖ x`) :
+/// avant 0.17.1, la clé compressée du vecteur vérifiait sa signature.
+#[test]
+fn ecdsa_only_uncompressed_keys_are_read() {
+    for vector in &ECDSA_VECTORS {
+        let (key, signature) = (hex(vector.key), hex(vector.signature));
+        let verify = |key: &[u8]| verify_signature(vector.scheme, key, &ECDSA_MESSAGE, &signature);
+        let field = (key.len() - 1) / 2;
+        let (x, y) = key[1..].split_at(field);
+        // Témoin : la clé non compressée vérifie. (Sous Miri, une
+        // vérification ECDSA dépasse le plafond de durée : voir
+        // scripts/miri-ignores.txt ; les refus ci-dessous y passent.)
+        if !cfg!(miri) {
+            assert_eq!(verify(&key), Ok(()));
+        }
+        // Compressée, de la bonne parité (le même point) puis de l'autre.
+        let parity = 2 + (y[field - 1] & 1);
+        for tag in [parity, parity ^ 1] {
+            let compressed = [&[tag][..], x].concat();
+            assert_eq!(
+                verify(&compressed),
+                Err(CryptoError::InvalidKey),
+                "{tag:02x}"
+            );
+        }
+        // Compacte, hybride (06, 07), identité (00), octet de forme absent.
+        for tag in [5u8, 6, 7, 0] {
+            let short = [&[tag][..], x].concat();
+            assert_eq!(verify(&short), Err(CryptoError::InvalidKey), "{tag:02x}");
+            let long = [&[tag][..], x, y].concat();
+            assert_eq!(verify(&long), Err(CryptoError::InvalidKey), "{tag:02x}");
+        }
+        assert_eq!(verify(&[0]), Err(CryptoError::InvalidKey));
+        assert_eq!(verify(&key[1..]), Err(CryptoError::InvalidKey));
+    }
+}
+
+/// `n − s`, gros-boutiste, de la longueur de `n`.
+fn negate(order: &[u8], s: &[u8]) -> Vec<u8> {
+    let mut s = s.to_vec();
+    while s.len() < order.len() {
+        s.insert(0, 0);
+    }
+    let mut out = vec![0u8; order.len()];
+    let mut borrow = 0i16;
+    for i in (0..order.len()).rev() {
+        let d = i16::from(order[i]) - i16::from(s[i]) - borrow;
+        borrow = i16::from(d < 0);
+        out[i] = u8::try_from(d.rem_euclid(256)).unwrap();
+    }
+    assert_eq!(borrow, 0, "s inférieur à n");
+    out
+}
+
+/// Entier DER positif minimal.
+fn der_integer(value: &[u8]) -> Vec<u8> {
+    let start = value.iter().position(|b| *b != 0).unwrap();
+    let mut body = value[start..].to_vec();
+    if body[0] & 0x80 != 0 {
+        body.insert(0, 0);
+    }
+    [&[0x02, u8::try_from(body.len()).unwrap()][..], &body].concat()
+}
+
+/// Audit du 2026-12-24 : un `s` haut (`s > n / 2`) est accepté, et c'est
+/// voulu. ECDSA (FIPS 186-5) tient `(r, s)` et `(r, n − s)` pour valides
+/// toutes deux, un signataire rend l'une ou l'autre, et TLS ne se sert
+/// jamais d'une signature comme d'un identifiant : refuser les `s` hauts
+/// refuserait la moitié des serveurs. Le vecteur de Wycheproof (valide) a un
+/// `s` haut ; sa jumelle à `s` bas est acceptée aussi.
+#[test]
+#[cfg_attr(miri, ignore = "raison écrite dans scripts/miri-ignores.txt")]
+fn ecdsa_high_and_low_s_are_both_accepted() {
+    for vector in &ECDSA_VECTORS {
+        let (key, signature) = (hex(vector.key), hex(vector.signature));
+        let order = hex(vector.order);
+        // SEQUENCE { INTEGER r, INTEGER s }, longueurs sur un octet.
+        let skip = if signature[1] == 0x81 { 3 } else { 2 };
+        let r_len = usize::from(signature[skip + 1]);
+        let (r, rest) = signature[skip..].split_at(2 + r_len);
+        assert_eq!((r[0], rest[0]), (0x02, 0x02));
+        let s: Vec<u8> = rest[2..].iter().copied().skip_while(|b| *b == 0).collect();
+        assert_eq!(s.len(), order.len());
+        let low = negate(&order, &s);
+        assert!(s > low, "le s du vecteur est haut");
+        let body = [r, &der_integer(&low)].concat();
+        let twin = [&[0x30, u8::try_from(body.len()).unwrap()][..], &body].concat();
+        assert_ne!(twin, signature);
+        for signature in [&signature, &twin] {
+            assert_eq!(
+                verify_signature(vector.scheme, &key, &ECDSA_MESSAGE, signature),
+                Ok(())
+            );
+        }
+        // Témoin : une jumelle au `s` faux d'un bit est refusée.
+        let mut wrong = twin.clone();
+        *wrong.last_mut().unwrap() ^= 1;
+        assert_eq!(
+            verify_signature(vector.scheme, &key, &ECDSA_MESSAGE, &wrong),
+            Err(CryptoError::Signature)
+        );
+    }
 }
 
 /// Clés illisibles : `InvalidKey` pour chaque schéma, sans paniquer.

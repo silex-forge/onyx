@@ -136,13 +136,70 @@ fn rfc8448_key_schedule_through_rustls_traits() {
 fn expander_from_refused_key_refuses() {
     let hkdf = tls13(TLS13_AES_256_GCM_SHA384).hkdf_provider;
     let expander = hkdf.expander_for_okm(&OkmBlock::new(&[7u8; 32]));
-    let mut out = [0u8; 16];
+    let mut out = [0xaau8; 16];
     assert!(expander.expand_slice(&[b"x"], &mut out).is_err());
-    assert!(expander.expand_block(&[b"x"]).as_ref().is_empty());
+    assert_eq!(expander.hash_len(), 48);
     // Une expansion trop longue (plus de 255 blocs) est refusée.
     let good = hkdf.expander_for_okm(&OkmBlock::new(&[7u8; 48]));
     let mut huge = vec![0u8; 255 * 48 + 1];
     assert!(good.expand_slice(&[b"x"], &mut huge).is_err());
+}
+
+// Audit du 2026-12-24 (O1). `expand_block` et `hmac_sign` ne peuvent pas
+// refuser (les traits de `rustls` les tiennent pour infaillibles). Avant
+// 0.17.1, un expandeur sans clé rendait un bloc **vide**, et `hmac_sign`
+// signait sous cette clé vide : un `Finished` que n'importe qui calcule.
+// Désormais le fournisseur s'arrête (panique) plutôt que de rendre une
+// valeur dérivée d'aucun secret.
+
+/// Un expandeur né d'une clé refusée (mauvaise longueur) ne rend aucun
+/// bloc.
+#[test]
+#[should_panic(expected = "HKDF sans clé")]
+fn block_from_refused_key_stops() {
+    let hkdf = tls13(TLS13_AES_256_GCM_SHA384).hkdf_provider;
+    let _ = hkdf
+        .expander_for_okm(&OkmBlock::new(&[7u8; 32]))
+        .expand_block(&[b"x"]);
+}
+
+/// Un expandeur né d'une matière d'entrée vide (refusée par Onyx) non
+/// plus.
+#[test]
+#[should_panic(expected = "HKDF sans clé")]
+fn block_from_empty_secret_stops() {
+    let hkdf = tls13(TLS13_AES_128_GCM_SHA256).hkdf_provider;
+    let _ = hkdf.extract_from_secret(None, &[]).expand_block(&[b"x"]);
+}
+
+/// HMAC sous une clé vide : aucune étiquette.
+#[test]
+#[should_panic(expected = "clé de HMAC")]
+fn hmac_under_an_empty_key_stops() {
+    let hkdf = tls13(TLS13_AES_128_GCM_SHA256).hkdf_provider;
+    let _ = hkdf.hmac_sign(&OkmBlock::new(&[]), b"transcription");
+}
+
+/// HMAC sous une clé d'une autre longueur que l'empreinte (ici celle de
+/// SHA-256 pour une suite SHA-384) : aucune étiquette.
+#[test]
+#[should_panic(expected = "clé de HMAC")]
+fn hmac_under_a_key_of_another_length_stops() {
+    let hkdf = tls13(TLS13_AES_256_GCM_SHA384).hkdf_provider;
+    let _ = hkdf.hmac_sign(&OkmBlock::new(&[7u8; 32]), b"transcription");
+}
+
+/// Témoin : sous une clé de la longueur de l'empreinte, l'étiquette est
+/// celle de HMAC-SHA-256 (clé de 32 octets `0b`, « Hi There » ; valeur
+/// recalculée hors d'Onyx par `hmac` et `hashlib` de Python).
+#[test]
+fn hmac_under_a_key_of_the_hash_length() {
+    let hkdf = tls13(TLS13_AES_128_GCM_SHA256).hkdf_provider;
+    let tag = hkdf.hmac_sign(&OkmBlock::new(&[0x0b; 32]), b"Hi There");
+    assert_eq!(
+        tag.as_ref(),
+        hex("198a607eb44bfbc69903a0f1cf2bbdc5ba0aa3f3d9ae3c1c7a3b1696a0b68cf7")
+    );
 }
 
 fn record(typ: ContentType, payload: &[u8]) -> OutboundPlainMessage<'_> {
@@ -416,6 +473,41 @@ fn offered_schemes() {
     assert_eq!(mapping.len(), 9);
     assert_eq!(mapping[0].0, rustls::SignatureScheme::ED25519);
     assert_eq!(onyx_rustls::SUPPORTED_SIG_ALGS.all.len(), 11);
+}
+
+/// Audit du 2026-12-24 (O3) : ce que le fournisseur garantit, et rien de
+/// plus. Chaque tirage naît d'un générateur neuf : il ne dépend que de deux
+/// graines fraîches de la source et du numéro du générateur dans le
+/// processus. Devant une source qui alterne deux réponses (elle passe les
+/// contrôles de santé), deux tirages ne se répètent pas dans un même
+/// processus ; mais un processus relancé les rejouerait tous : c'est à la
+/// source d'être un générateur cryptographique (voir `SharedEntropy`).
+#[test]
+fn periodic_source_never_repeats_within_the_process() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    #[derive(Debug)]
+    struct Alternating(AtomicBool);
+    impl SharedEntropy for Alternating {
+        fn fill(&self, out: &mut [u8]) -> Result<(), RandomError> {
+            let odd = self.0.fetch_xor(true, Ordering::Relaxed);
+            for (i, b) in out.iter_mut().enumerate() {
+                *b = u8::try_from(i).unwrap().wrapping_mul(7) ^ if odd { 0x55 } else { 0 };
+            }
+            Ok(())
+        }
+    }
+    static SOURCE: Alternating = Alternating(AtomicBool::new(false));
+    let provider = onyx_rustls::provider(&SOURCE);
+    let mut draws = Vec::new();
+    for _ in 0..4 {
+        let mut drawn = [0u8; 32];
+        provider.secure_random.fill(&mut drawn).unwrap();
+        draws.push(drawn.to_vec());
+        draws.push(provider.kx_groups[0].start().unwrap().pub_key().to_vec());
+    }
+    for (i, a) in draws.iter().enumerate() {
+        assert!(draws[..i].iter().all(|b| a != b), "tirage {i} répété");
+    }
 }
 
 /// L'aléa passe par un générateur d'Onyx : ce qui sort n'est pas ce que la

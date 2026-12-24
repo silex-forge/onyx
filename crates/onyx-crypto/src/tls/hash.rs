@@ -6,7 +6,10 @@
 //! clone (la poignée de main en prend des instantanés). Les clés le sont :
 //! [`HmacKey`] et [`Prk`] vivent sur le tas, s'effacent à la libération, ne
 //! se copient ni ne s'impriment, et tout calcul qui les touche tourne dans
-//! le cadre que `scrubbed` réécrit ensuite.
+//! le cadre que `scrubbed` réécrit ensuite. Une étiquette HMAC
+//! ([`MacTag`]) n'est pas une empreinte : elle ne se compare pas par `==`
+//! (temps variable), ne se copie pas et ne s'imprime pas ; pour vérifier,
+//! [`HmacKey::verify`].
 //!
 //! HKDF est ici celle de la RFC 5869, telle que TLS l'emploie, **sans**
 //! l'encadrement ni le domaine de `hkdf_sha512` (famille `kdf`) : les étiquettes
@@ -46,7 +49,8 @@ impl HashAlgorithm {
     }
 }
 
-/// Empreinte (ou étiquette HMAC) de 32 ou 48 octets.
+/// Empreinte de 32 ou 48 octets, publique : comparable et copiable. Une
+/// étiquette HMAC est un [`MacTag`], qui ne l'est pas.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Digest {
     bytes: [u8; MAX_HASH_LEN],
@@ -79,6 +83,45 @@ impl fmt::Debug for Digest {
             write!(f, "{byte:02x}")?;
         }
         f.write_str(")")
+    }
+}
+
+/// Étiquette HMAC de 32 ou 48 octets (le `Finished` de TLS 1.3).
+///
+/// Ni `PartialEq` ni `Eq` : `==` s'arrêterait au premier octet différent,
+/// et sa durée dirait combien d'octets d'une étiquette devinée sont justes.
+/// Vérifier une étiquette reçue se fait par [`HmacKey::verify`], à temps
+/// constant. Ni `Clone` ni `Copy`, et `Debug` muet : rien ne la duplique ni
+/// ne l'imprime à l'insu de l'appelant. Elle n'est **pas** effacée à la
+/// libération : c'est une valeur destinée à être émise ; un secret se
+/// dérive par [`Prk::expand_to_secret`], pas par HMAC.
+///
+/// ```compile_fail,E0369
+/// use onyx_crypto::tls::hash::{HashAlgorithm, HmacKey};
+/// let key = HmacKey::new(HashAlgorithm::Sha256, &[7; 32]);
+/// let equal = key.sign(&[b"m"]) == key.sign(&[b"m"]);
+/// ```
+pub struct MacTag {
+    bytes: [u8; MAX_HASH_LEN],
+    len: usize,
+}
+
+impl MacTag {
+    fn from_slice(bytes: &[u8]) -> Self {
+        let Digest { bytes, len } = Digest::from_slice(bytes);
+        Self { bytes, len }
+    }
+
+    /// Octets.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.bytes.get(..self.len).unwrap_or(&[])
+    }
+}
+
+impl fmt::Debug for MacTag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("MacTag(…)")
     }
 }
 
@@ -165,13 +208,13 @@ fn mac<M: Mac + KeyInit>(key: &[u8], parts: &[&[u8]]) -> M {
 }
 
 /// Étiquette HMAC de la concaténation de `parts` sous `key`.
-fn hmac(algorithm: HashAlgorithm, key: &[u8], parts: &[&[u8]]) -> Digest {
+fn hmac(algorithm: HashAlgorithm, key: &[u8], parts: &[&[u8]]) -> MacTag {
     match algorithm {
         HashAlgorithm::Sha256 => {
-            Digest::from_slice(&mac::<Hmac<Sha256>>(key, parts).finalize().into_bytes())
+            MacTag::from_slice(&mac::<Hmac<Sha256>>(key, parts).finalize().into_bytes())
         }
         HashAlgorithm::Sha384 => {
-            Digest::from_slice(&mac::<Hmac<Sha384>>(key, parts).finalize().into_bytes())
+            MacTag::from_slice(&mac::<Hmac<Sha384>>(key, parts).finalize().into_bytes())
         }
     }
 }
@@ -193,9 +236,10 @@ impl HmacKey {
     }
 
     /// Étiquette de la concaténation de `parts` (le `Finished` de TLS 1.3 :
-    /// publique une fois calculée).
+    /// publique une fois émise). Pour vérifier une étiquette reçue :
+    /// [`HmacKey::verify`], jamais une comparaison de [`MacTag::as_bytes`].
     #[must_use]
-    pub fn sign(&self, parts: &[&[u8]]) -> Digest {
+    pub fn sign(&self, parts: &[&[u8]]) -> MacTag {
         scrubbed(|| hmac(self.algorithm, self.key.expose(), parts))
     }
 
@@ -321,7 +365,7 @@ impl Prk {
     /// HMAC sous cette clé (le `Finished` de TLS 1.3 : clé de fin dérivée
     /// puis HMAC de la transcription).
     #[must_use]
-    pub fn hmac(&self, parts: &[&[u8]]) -> Digest {
+    pub fn hmac(&self, parts: &[&[u8]]) -> MacTag {
         HmacKey {
             algorithm: self.algorithm,
             key: SecretBytes::copy_of(self.key.expose()),

@@ -4,6 +4,92 @@
 > de HKDF est encadré et **toutes les clés dérivées par `hkdf_sha512`
 > changent** (comme en 0.4.0). Voir l'entrée 0.11.0.
 
+## 0.17.1 — 2026-12-24 · « Relu, tranché »
+
+Suites de la relecture de sécurité indépendante du 2026-12-24 (code propre
+d'Onyx 0.17.0 lu en entier, en lecture seule : aucun défaut grave ni moyen,
+trois mineurs, trois points à vérifier). Chaque constat est tranché par la
+lecture des dépendances épinglées et par un essai ; rien n'est reporté.
+Détail et décisions : conception, N14.
+
+**Trois changements visibles par les clients** (aucun n'atteint Tourmaline
+ni l'assemblage tels qu'ils emploient Onyx aujourd'hui) :
+
+- `tls::hash::HmacKey::sign` et `Prk::hmac` rendent un **`MacTag`** et non
+  plus un `Digest` : `as_bytes()` reste, `==`, `Clone` et `Copy`
+  disparaissent ;
+- `tls::verify::verify_signature` **refuse une clé ECDSA compressée**
+  (`InvalidKey`) ;
+- `onyx-rustls` **panique** là où il rendait un bloc vide (voir O1).
+
+Constat par constat :
+
+- **O1, pont HKDF de `rustls` (vrai, corrigé).** Sans clé pseudo-aléatoire
+  (matière d'entrée vide ou bloc d'une autre longueur que l'empreinte,
+  refusés par Onyx), `expand_block` rendait un bloc **vide**, et
+  `hmac_sign` signait sous toute clé, même vide : un `Finished` que
+  n'importe qui calcule. Non atteignable avec `rustls` 0.23.49, mais par
+  ses seuls invariants. Désormais le fournisseur **arrête le processus**
+  (panique) : `expand_block` sans clé, `hmac_sign` sous une clé d'une
+  autre longueur que l'empreinte ; `expand_slice`, qui peut refuser,
+  refuse comme avant. Aucune valeur de repli n'est sûre (toute constante
+  est calculable par le pair, une étiquette vide égale un `Finished`
+  vide) et le pont n'a ni secret ni aléa sous la main. Essais vus rouges
+  (quatre « did not panic » contre l'ancien pont), deux mutants.
+- **O2, étiquette HMAC comparable en temps variable (vrai, corrigé).**
+  Nouveau type `tls::hash::MacTag` : ni `PartialEq`, ni `Clone`, ni
+  `Copy`, `Debug` muet. `Digest` (empreinte, publique) garde les siens.
+  Essai vu rouge (il ne se compilait pas : quatre E0283), documentation
+  `compile_fail`, un mutant. L'étiquette n'est pas effacée à la
+  libération, et c'est écrit : elle est faite pour être émise.
+- **O3, générateur neuf par tirage dans `onyx-rustls` (vrai, voulu ;
+  exigence écrite).** Rien ne s'accumule d'un tirage à l'autre : un aléa
+  ou une clé X25519 ne vaut que les 64 octets que la source vient de
+  rendre et un compteur du processus. Garder un générateur demanderait un
+  verrou (donc de l'`unsafe` ou une dépendance), pour un gain mince, les
+  aléas de TLS étant publics. L'exigence est écrite sur `SharedEntropy` :
+  la sortie d'un générateur cryptographique du système, jamais une source
+  brute ni périodique, jamais rejouée, un refus plutôt qu'un repli. Essai
+  de caractérisation (source qui alterne deux réponses : aucun tirage
+  répété dans le processus) ; pas d'essai rouge possible pour une
+  exigence écrite.
+- **ECDSA, points compressés (vrai, corrigé).** `sec1` 0.8.1 lit les
+  formes `02`, `03` et `05`, `primeorder` 0.14.0 les décompresse : la clé
+  compressée d'un vecteur valide de Wycheproof vérifiait sa signature
+  (essai vu rouge). Onyx ne lit plus que `04 ‖ x ‖ y`, sur P-256 et
+  P-384 ; un mutant.
+- **ECDSA, `s` haut (vrai, voulu ; épinglé).** `NORMALIZE_S = false` pour
+  P-256 et P-384 (`ecdsa` 0.17.1). FIPS 186-5 tient `(r, s)` et
+  `(r, n − s)` pour valides, 71 des 174 vecteurs valides P-256 de
+  Wycheproof ont un `s` haut : les refuser casserait la moitié des
+  serveurs, et TLS ne se sert pas d'une signature comme d'un identifiant.
+  Nouvel essai : le vecteur à `s` haut et sa jumelle à `s` bas passent.
+- **Ed25519, `decompress_rfc8032` et `verify_strict` (sémantique
+  confirmée ; rien à corriger).** Lus dans `curve25519-dalek` 5.1.0 et
+  `ed25519-dalek` 3.0.0 : encodage canonique exigé de la clé (réencodage
+  comparé), `R` et `A` de petit ordre refusés, `R` recalculé comparé
+  octet pour octet, `S` canonique (`legacy_compatibility` absente de
+  l'arbre). L'essai N9 fabrique en plus l'identité sous ses deux
+  encodages non canoniques : refusées.
+- **`aes-kw` 0.3.1, comparaison du contrôle d'intégrité (constat précisé ;
+  rien à corriger).** Elle n'emploie pas `subtle`, mais compare les huit
+  octets comme un seul mot de 64 bits (`kw.rs`), sans s'arrêter au premier
+  octet différent ; le code produit pour l'hôte a été désassemblé (une
+  comparaison d'un mot avec `0xA6A6A6A6A6A6A6A6`). Seul le résultat se
+  voit. Écrit en conception § 5.7.
+
+Non prouvé, et dit : aucun temps constant n'est **mesuré** (lecture et
+désassemblage seulement, pour l'hôte et non pour la cible nue) ;
+l'implémentation de `SharedEntropy` vit dans l'assemblage, hors de ce
+dépôt ; la non-atteignabilité d'O1 repose toujours sur la lecture de
+`rustls` 0.23.49, mais n'est plus une condition de sûreté.
+
+Porte : fmt, clippy, tests, mutants (90, dont les quatre nouveaux),
+fonctionnalités, `no_std`, aucun C, fuzzing et Miri par les commandes de
+la CI ; un test de plus ignoré sous Miri, avec sa raison
+(`ecdsa_high_and_low_s_are_both_accepted` : ECDSA dépasse le plafond de
+l'interpréteur, comme les vecteurs de Wycheproof).
+
 ## 0.17.0 — 2026-12-22 · « Sceller sur place »
 
 - **`aead::seal_detached(clé, Nonce, aad, tampon) -> étiquette`** : chiffre

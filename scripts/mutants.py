@@ -283,6 +283,11 @@ MUTANTS = [
     m("tls : clé RSA de 1 024 bits acceptée", "tls/verify.rs",
       "(RSA_MIN_BITS..=RSA_MAX_BITS).contains(&bits)", "(1024..=RSA_MAX_BITS).contains(&bits)",
       T_TLS),
+    # --- audit du 2026-12-24 (0.17.1).
+    m("tls : clé ECDSA compressée acceptée", "tls/verify.rs",
+      "    if public_key.first() != Some(&SEC1_UNCOMPRESSED) {", "    if false {", T_TLS),
+    m("tls : étiquette HMAC comparable par ==", "tls/hash.rs",
+      "pub struct MacTag {", "#[derive(PartialEq)]\npub struct MacTag {", T_DOC),
     m("tls : scellement à nonce choisi offert aux clients", "tls/record.rs",
       "    #[cfg(test)]\n    pub(crate) fn seal_for_vectors(", "    pub fn seal_for_vectors(", T_DOC),
     m("tls : clé X25519 posée offerte aux clients", "tls/kx.rs",
@@ -303,6 +308,10 @@ MUTANTS = [
       "Prk::from_okm(self.0, okm.as_ref()).ok()",
       "Prk::from_okm(self.0, okm.as_ref()).ok().or_else(|| "
       "Some(Prk::extract_from_zero_ikm(self.0, okm.as_ref())))"),
+    r("rustls : bloc vide rendu par un expandeur sans clé", "hkdf.rs",
+      '_ => stop("HKDF sans clé : aucun bloc à rendre"),', "_ => OkmBlock::new(&[]),"),
+    r("rustls : HMAC signé sous une clé de mauvaise longueur", "hkdf.rs",
+      "        if key.len() != self.0.output_len() {", "        if false {"),
     r("rustls : secret X25519 nul accepté", "kx.rs",
       ".map_err(|_| Error::from(PeerMisbehaved::InvalidKeyShare))?;",
       ".unwrap_or_else(|_| onyx_crypto::Key32::from_bytes([0u8; 32]));"),

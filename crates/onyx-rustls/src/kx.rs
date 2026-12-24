@@ -1,5 +1,6 @@
 //! Le groupe `x25519` : `tls::kx::X25519Secret` d'Onyx, clé tirée d'un
-//! générateur neuf, consommée par l'accord ; secret nul refusé.
+//! générateur neuf (elle vaut ce que vaut la source à cet instant : voir
+//! [`SharedEntropy`]), consommée par l'accord ; secret nul refusé.
 
 use alloc::boxed::Box;
 

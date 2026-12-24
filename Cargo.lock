@@ -454,7 +454,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "onyx-crypto"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -480,7 +480,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-fuzz"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "curve25519-dalek",
  "hkdf",
@@ -490,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-rustls"
-version = "0.17.0"
+version = "0.17.1"
 dependencies = [
  "ed25519-dalek",
  "onyx-crypto",

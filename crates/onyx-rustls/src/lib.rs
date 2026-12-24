@@ -48,10 +48,40 @@ use rustls::{CipherSuite, CipherSuiteCommon, SupportedCipherSuite, Tls13CipherSu
 pub use verify::SUPPORTED_SIG_ALGS;
 
 /// Source d'entropie partagée, que le fournisseur garde pour toute la vie
-/// du processus : `fill` remplit tout `out` ou refuse. Qui l'implémente
-/// répond de sa qualité (sur Silex, le service `entropy`). Chaque tirage
-/// passe par un `Generator` d'Onyx neuf, réensemencé depuis elle : aucune
-/// de ses réponses ne sort telle quelle.
+/// du processus : `fill` remplit tout `out` ou refuse. Chaque tirage passe
+/// par un `Generator` d'Onyx neuf, réensemencé depuis elle : aucune de ses
+/// réponses ne sort telle quelle.
+///
+/// # Exigence : un générateur cryptographique, pas une source brute
+///
+/// **Toute la sécurité de TLS repose sur qui implémente ce trait.** Le
+/// fournisseur ne garde aucun état d'un tirage à l'autre (`rustls` veut une
+/// référence partagée, et Onyx n'a ni verrou ni `unsafe`) : un aléa de
+/// poignée de main ou une clé X25519 ne dépend que des **64 octets** que la
+/// source vient de rendre (deux graines de 32) et du numéro du générateur,
+/// un compteur du processus qui repart de zéro à chaque démarrage. Rien ne
+/// s'accumule ; une source faible un instant donne une clé faible à cet
+/// instant, même si elle a été bonne avant.
+///
+/// `fill` doit donc rendre la sortie d'un générateur cryptographique du
+/// système (sur Silex : le service `entropy`, ou le générateur du
+/// processeur), c'est-à-dire des octets :
+///
+/// - **imprévisibles** pour qui a vu toutes les réponses précédentes (les
+///   aléas de TLS sont publics) : au moins 256 bits de sécurité par
+///   réponse, et non « un peu d'entropie » à accumuler ;
+/// - **jamais rejoués**, ni après un redémarrage, ni après un clonage ou la
+///   restauration d'un instantané, ni entre deux fils ;
+/// - ou **un refus** : jamais de repli sur une horloge, un compteur ou une
+///   graine fixe.
+///
+/// Une source physique brute (gigue, bruit d'un capteur), un générateur
+/// non cryptographique ou une suite périodique ne conviennent pas. Onyx ne
+/// peut pas le vérifier : ses contrôles de santé n'arrêtent qu'une source
+/// en panne franche (constante, ou deux réponses égales de suite ; voir
+/// `onyx_crypto::rng`). Devant une source périodique, deux tirages d'un
+/// même processus diffèrent encore (le numéro du générateur), mais un
+/// processus relancé les rejoue tous.
 pub trait SharedEntropy: Send + Sync + fmt::Debug {
     /// Remplit `out` entièrement, ou refuse.
     ///

@@ -1,5 +1,7 @@
 //! L'aléa de `rustls` (aléas de la poignée de main, identifiants) : un
 //! générateur d'Onyx neuf par appel, ensemencé depuis la source partagée.
+//! Rien n'est gardé d'un appel à l'autre : la sortie vaut ce que vaut la
+//! source à cet instant (exigence écrite sur [`SharedEntropy`]).
 
 use onyx_crypto::Generator;
 use rustls::crypto::{GetRandomFailed, SecureRandom};

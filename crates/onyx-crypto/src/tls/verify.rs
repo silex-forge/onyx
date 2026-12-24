@@ -6,7 +6,7 @@
 //!
 //! | Schéma | Clé publique attendue | Signature attendue |
 //! |---|---|---|
-//! | ECDSA P-256 / P-384, SHA-256 ou SHA-384 | point SEC1 (`04 ‖ x ‖ y`, ou compressé) | DER (`SEQUENCE { r, s }`), stricte |
+//! | ECDSA P-256 / P-384, SHA-256 ou SHA-384 | point SEC1 non compressé (`04 ‖ x ‖ y`) seulement | DER (`SEQUENCE { r, s }`), stricte |
 //! | Ed25519 | 32 octets ; refusée si non canonique, de petit ordre ou à torsion | 64 octets ; vérification stricte |
 //! | RSA PKCS#1 v1.5, SHA-256/384/512 | `RSAPublicKey` DER (RFC 8017, A.1.1) | `k` octets, `k` la taille du module |
 //! | RSA-PSS, SHA-256/384/512, MGF1 de même empreinte, sel de la longueur de l'empreinte (RFC 8446, § 4.2.3) | idem | idem |
@@ -118,9 +118,28 @@ pub fn verify_signature(
     }
 }
 
+/// Octet de forme d'un point non compressé (SEC 1, § 2.3.3).
+const SEC1_UNCOMPRESSED: u8 = 0x04;
+
+/// La clé d'un certificat sous sa forme non compressée seulement
+/// (`04 ‖ x ‖ y`), la seule que la RFC 5480 (§ 2.2) impose de savoir
+/// lire. `p256` et `p384` liraient aussi les formes
+/// compressée (`02`, `03`) et compacte (`05`) : refusées ici, pour qu'une
+/// clé n'ait qu'un encodage accepté. La longueur est jugée ensuite par
+/// `from_sec1_bytes`, comme l'appartenance à la courbe et le refus de
+/// l'identité.
+fn uncompressed(public_key: &[u8]) -> Result<&[u8], CryptoError> {
+    if public_key.first() != Some(&SEC1_UNCOMPRESSED) {
+        return Err(CryptoError::InvalidKey);
+    }
+    Ok(public_key)
+}
+
 /// ECDSA sur P-256, sur l'empreinte `prehash` déjà calculée, signature DER.
+/// Un `s` haut est accepté (FIPS 186-5 ne le refuse pas, et TLS ne se sert
+/// pas d'une signature comme d'un identifiant).
 fn ecdsa_p256(public_key: &[u8], prehash: &[u8], signature: &[u8]) -> Result<(), CryptoError> {
-    let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(public_key)
+    let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(uncompressed(public_key)?)
         .map_err(|_| CryptoError::InvalidKey)?;
     let signature = ecdsa::Signature::<p256::NistP256>::from_der(signature)
         .map_err(|_| CryptoError::Signature)?;
@@ -130,7 +149,7 @@ fn ecdsa_p256(public_key: &[u8], prehash: &[u8], signature: &[u8]) -> Result<(),
 
 /// ECDSA sur P-384, de même.
 fn ecdsa_p384(public_key: &[u8], prehash: &[u8], signature: &[u8]) -> Result<(), CryptoError> {
-    let key = p384::ecdsa::VerifyingKey::from_sec1_bytes(public_key)
+    let key = p384::ecdsa::VerifyingKey::from_sec1_bytes(uncompressed(public_key)?)
         .map_err(|_| CryptoError::InvalidKey)?;
     let signature = ecdsa::Signature::<p384::NistP384>::from_der(signature)
         .map_err(|_| CryptoError::Signature)?;

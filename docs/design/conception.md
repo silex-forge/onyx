@@ -90,10 +90,11 @@ client active dans le même arbre (Cargo unifie les fonctionnalités).
 | `tls::record::RecordSealer` | sens émis : clé, `iv`, prochain numéro ; `next_nonce()`, `nonce_for(numéro)` (le numéro attendu seulement), `seal(nonce, aad, en_place)` → étiquette ; ni `Clone` ni `Copy` |
 | `tls::record::RecordNonce` | `iv ⊕ numéro` ; naît du scelleur seulement, lié à lui, ni `Clone` ni `Copy`, consommé par `seal` |
 | `tls::record::RecordOpener` | sens reçu : `open(numéro, aad, en_place, étiquette)`, le numéro attendu seulement, avance après une étiquette juste seulement ; `Sequence` ou `Authentication` sinon |
-| `tls::hash::{hash, Transcript, Digest}` | SHA-256 et SHA-384 d'un tenant ou en flux, instantanés (`current`) ; `Digest` de 32 ou 48 octets |
-| `tls::hash::HmacKey` | clé de HMAC (tas, effacée) ; `sign(morceaux)`, `verify(morceaux, étiquette)` entière, à temps constant |
+| `tls::hash::{hash, Transcript, Digest}` | SHA-256 et SHA-384 d'un tenant ou en flux, instantanés (`current`) ; `Digest` de 32 ou 48 octets, publique, comparable |
+| `tls::hash::HmacKey` | clé de HMAC (tas, effacée) ; `sign(morceaux)` → `MacTag`, `verify(morceaux, étiquette)` entière, à temps constant |
+| `tls::hash::MacTag` (0.17.1) | étiquette HMAC de 32 ou 48 octets : ni `PartialEq`, ni `Clone`, ni `Copy`, `Debug` muet ; `as_bytes()` pour l'émettre, `HmacKey::verify` pour la comparer |
 | `tls::hash::Prk` | HKDF de RFC 5869 : `extract` (IKM vide refusée), `extract_from_zero_ikm` (le zéro du calendrier de TLS, nommé), `from_okm`, `expand(info, sortie)` (remise à zéro sur refus), `expand_to_secret`, `hmac` |
-| `tls::verify::verify_signature(schéma, clé, message, signature)` | vérification seulement : ECDSA P-256/P-384 (SEC1, DER strict), Ed25519 strict, RSA PKCS#1 v1.5 et PSS (`RSAPublicKey` DER, 2 048 à 8 192 bits, exposant impair ≥ 3) ; `InvalidKey` ou `Signature` |
+| `tls::verify::verify_signature(schéma, clé, message, signature)` | vérification seulement : ECDSA P-256/P-384 (point SEC1 non compressé seulement depuis 0.17.1, DER strict, `s` haut accepté), Ed25519 strict, RSA PKCS#1 v1.5 et PSS (`RSAPublicKey` DER, 2 048 à 8 192 bits, exposant impair ≥ 3) ; `InvalidKey` ou `Signature` |
 | `aead::seal_detached`, `aead::open_detached` (0.17.0) | sur place, sans allouer : le tampon de l'appelant devient le chiffré, l'étiquette est rendue à part ; un refus d'ouverture remet le tampon à zéro |
 | `scrub_stack`, `SCRUB_BYTES` | réécrit 48 Kio de pile morte (par mots de 64 bits depuis 0.17.0), après chaque opération qui touche un secret |
 | `CryptoError` | refus sans donnée : la nature, jamais le détail |
@@ -342,7 +343,15 @@ tirage est borné à 65 536 octets.
 *Menace* : comparaison d'étiquettes ou de secrets dont la durée trahit le
 contenu ; accès mémoire dépendant des secrets.
 *Défense* : comparaisons par `subtle` ; ChaCha20, Poly1305, SHA-2 et
-BLAKE2 sont sans table indexée par secret.
+BLAKE2 sont sans table indexée par secret. Une étiquette HMAC de TLS
+(`tls::hash::MacTag`, 0.17.1) n'offre pas `==` : seule `HmacKey::verify`
+la compare. Exception lue et acceptée : le contrôle d'intégrité d'`aes-kw`
+0.3.1 (`kw.rs`, `unwrap_key_trusted`) n'emploie pas `subtle` ; il compare
+les huit octets d'un seul tenant, comme deux entiers de 64 bits
+(`calc_iv == expected_iv`), donc sans s'arrêter au premier octet
+différent, et le code produit pour l'hôte (rustc 1.96.0, profil optimisé)
+a été désassemblé : une seule comparaison d'un mot avec
+`0xA6A6A6A6A6A6A6A6`. Seul le résultat (accepté ou refusé) se voit.
 *Limite* : **aucune mesure** de temps constant n'est faite (relecture
 S-4) : les moteurs portables imposés sur la cible nue ont été **lus**, pas
 mesurés ni désassemblés — `poly1305` (`soft.rs`) réduit par masques,
@@ -496,6 +505,13 @@ entier.
 Écart accepté le 2026-12-11 (question Q1 d'Obsidienne), compensé par la
 section 8 et le fuzzing. **Un audit d'Onyx et de ces crates est exigé avant
 toute version 1.0.**
+
+Le 2026-12-24, le code propre d'Onyx 0.17.0 (`onyx-crypto/src`,
+`onyx-rustls/src`) a été relu en entier par un relecteur indépendant du
+projet, en lecture seule ; ses constats et leurs suites sont en N14. Ce
+n'est **pas** l'audit exigé ci-dessus : ni tiers extérieur, ni rapport
+publié, et les primitives des dépendances n'ont été lues que par extraits,
+là où un constat en dépendait.
 
 ## 10. Décisions
 
@@ -740,8 +756,13 @@ sans rien y ajouter. Les choix :
   numéro hors de l'ordre fait échouer l'enregistrement au lieu de
   réemployer un nonce (I17 tient même si `rustls` se trompait). Une clé
   refusée par Onyx donne un chiffreur qui échoue toujours ; une clé
-  pseudo-aléatoire refusée, un expandeur qui refuse toute expansion :
-  échec fermé partout où les traits de `rustls` sont infaillibles.
+  pseudo-aléatoire refusée, un expandeur dont `expand_slice` refuse.
+  Là où le trait de `rustls` ne laisse pas refuser (`expand_block`,
+  `hmac_sign`), le fournisseur **arrête le processus** (panique) plutôt
+  que de rendre une valeur que le pair saurait calculer : sans clé pour
+  `expand_block`, sous une clé d'une autre longueur que l'empreinte pour
+  `hmac_sign` (0.17.1, N14 ; jusqu'en 0.17.0 : un bloc vide, puis le HMAC
+  d'une clé vide). `rustls` fait de même sur une expansion refusée.
 - **Aucun secret ne sort** : `extract_keys` (kTLS, export) refuse.
 - **Aucune clé privée** : le `KeyProvider` refuse ; un serveur ou un
   client à certificat apporte son signataire. Onyx ne signe ni ECDSA ni
@@ -750,6 +771,10 @@ sans rien y ajouter. Les choix :
 - **L'aléa** : un `Generator` d'Onyx neuf par tirage (N9), ensemencé
   depuis la source partagée de l'appelant (`SharedEntropy`, `Send` +
   `Sync`, que `rustls` exige) : la source ne sort jamais telle quelle.
+  Rien ne s'accumule d'un tirage à l'autre : chaque aléa et chaque clé
+  X25519 ne valent que les 64 octets que la source vient de rendre.
+  L'exigence est écrite sur le trait (0.17.1, N14) : la sortie d'un
+  générateur cryptographique du système, jamais une source brute.
 - **Preuve** : poignées de main réelles client–serveur, toutes deux sur ce
   fournisseur (aucune autre pile sans C n'est disponible pour l'autre
   bout) ; la symétrie qui masquerait une erreur commune est levée par les
@@ -760,6 +785,52 @@ sans rien y ajouter. Les choix :
 porte des blocs `extern`, que le contrôle « aucun C » refuse) : l'essai
 écrit son DER lui-même ; `rustls-rustcrypto` (fournisseur tiers, autres
 versions des primitives, hors de la porte d'Onyx).
+
+### N14 — Suites de la relecture de sécurité du 2026-12-24 (0.17.1)
+
+Une relecture indépendante du code propre d'Onyx 0.17.0 (lecture seule,
+rien de rejoué) n'a trouvé aucun défaut grave ni moyen, trois mineurs et
+trois points à vérifier. Chacun a été tranché par la lecture des
+dépendances épinglées et par un essai.
+
+- **Pont HKDF de `rustls` (vrai, corrigé).** Un expandeur sans clé rendait
+  un bloc vide et `hmac_sign` signait sous toute clé, même vide. Non
+  atteignable avec `rustls` 0.23.49, mais par ses seuls invariants.
+  *Décision* : arrêt du processus (voir N13). *Écarté* : un bloc de la
+  longueur de l'empreinte « empoisonné » ou une étiquette de repli, car
+  toute valeur fixe est calculable par le pair, et le pont n'a ni secret
+  ni aléa sous la main (les suites sont des statiques) ; une étiquette
+  vide, que `rustls` comparerait égale à un `Finished` vide.
+- **Étiquette HMAC comparable (vrai, corrigé).** `HmacKey::sign` et
+  `Prk::hmac` rendaient un `Digest`, comparable par `==` et copiable.
+  *Décision* : un type à part, `MacTag`. *Écarté* : l'effacer à la
+  libération (une valeur rendue par déplacement laisse des copies de pile
+  que seul le balayage couvre, et l'étiquette est faite pour être émise).
+- **Générateur neuf par tirage (vrai, voulu, exigence écrite).** Garder un
+  générateur d'un tirage à l'autre demanderait un verrou, donc de
+  l'`unsafe` ou une dépendance de plus, pour un gain mince : les aléas de
+  TLS étant publics, qui devine une graine faible suit l'état pas à pas ;
+  l'accumulation ne protège que d'une source bonne au démarrage puis
+  défaillante, ce qui est le rôle du générateur du système. *Décision* :
+  l'exigence est écrite sur `SharedEntropy`.
+- **Points ECDSA compressés (vrai, corrigé).** `sec1` 0.8.1 lit les formes
+  `02`, `03` (compressée) et `05` (compacte), `primeorder` 0.14.0 les
+  décompresse. *Décision* : `04 ‖ x ‖ y` seulement, la seule forme que
+  la RFC 5480 (§ 2.2) impose de savoir lire : une clé, un encodage.
+- **`s` haut en ECDSA (vrai, voulu).** `NORMALIZE_S` vaut `false` pour
+  P-256 et P-384 (`ecdsa` 0.17.1, `hazmat.rs`). FIPS 186-5 tient `(r, s)`
+  et `(r, n − s)` pour valides ; 71 des 174 vecteurs valides P-256 de
+  Wycheproof ont un `s` haut. Les refuser casserait la moitié des
+  serveurs, et TLS ne se sert pas d'une signature comme d'un identifiant.
+- **Ed25519 (sémantique confirmée, rien à corriger).** `curve25519-dalek`
+  5.1.0 : `decompress_rfc8032` réencode le point et compare, donc refuse
+  tout `y` non réduit et le `x = 0` signé. `ed25519-dalek` 3.0.0 :
+  `verify_strict` refuse `R` et `A` de petit ordre, compare le `R`
+  recalculé (canonique) octet pour octet, et `S` passe par
+  `Scalar::from_canonical_bytes` (la fonctionnalité `legacy_compatibility`,
+  qui le relâcherait, n'est pas dans l'arbre).
+- **`aes-kw` (ni `subtle`, ni fuite partielle, rien à corriger).** Voir
+  § 5.7.
 
 
 Consultées le 2026-12-11.

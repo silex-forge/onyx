@@ -152,27 +152,47 @@ fn regression_n9_identity_r_made_by_the_key_holder_is_refused() {
             public.ed25519()
         );
         let identity = EIGHT_TORSION[0].compress().to_bytes();
-        let k: [u8; 64] = Sha512::new()
-            .chain_update(identity)
-            .chain_update(public.ed25519())
-            .chain_update(&signed)
-            .finalize()
-            .into();
-        let s = Scalar::from_bytes_mod_order_wide(&k) * a;
-        let mut forged = [0u8; 64];
-        forged[..32].copy_from_slice(&identity);
-        forged[32..].copy_from_slice(s.as_bytes());
-        // Témoin : l'équation tient, un vérificateur laxiste accepte.
-        let lax = ed25519_dalek::VerifyingKey::from_bytes(&public.ed25519()).unwrap();
-        assert!(
-            lax.verify(&signed, &ed25519_dalek::Signature::from_bytes(&forged))
-                .is_ok(),
-            "le témoin laxiste devrait accepter"
-        );
-        assert_eq!(
-            sign::verify(&public, &D, message, &Signature::from_ed25519(forged)),
-            Err(CryptoError::Signature)
-        );
+        // Audit du 2026-12-24 : l'identité sous ses deux encodages non
+        // canoniques aussi (`y = p + 1` ; `x = 0` avec le bit de signe),
+        // que `decompress` de curve25519-dalek 5.1.0 lit encore. Aucun
+        // vérificateur ne les accepte : le `R` recalculé, canonique, ne
+        // leur est pas égal octet pour octet.
+        let mut above_p = [0xffu8; 32];
+        above_p[0] = 0xee;
+        above_p[31] = 0x7f;
+        let mut signed_zero = identity;
+        signed_zero[31] |= 0x80;
+        for (r, lax_accepts) in [(identity, true), (above_p, false), (signed_zero, false)] {
+            assert!(
+                curve25519_dalek::edwards::CompressedEdwardsY(r)
+                    .decompress()
+                    .is_some_and(|point| point == EIGHT_TORSION[0]),
+                "encodage de l'identité"
+            );
+            let k: [u8; 64] = Sha512::new()
+                .chain_update(r)
+                .chain_update(public.ed25519())
+                .chain_update(&signed)
+                .finalize()
+                .into();
+            let s = Scalar::from_bytes_mod_order_wide(&k) * a;
+            let mut forged = [0u8; 64];
+            forged[..32].copy_from_slice(&r);
+            forged[32..].copy_from_slice(s.as_bytes());
+            // Témoin : pour l'identité canonique l'équation tient, un
+            // vérificateur laxiste accepte.
+            let lax = ed25519_dalek::VerifyingKey::from_bytes(&public.ed25519()).unwrap();
+            assert_eq!(
+                lax.verify(&signed, &ed25519_dalek::Signature::from_bytes(&forged))
+                    .is_ok(),
+                lax_accepts,
+                "témoin laxiste"
+            );
+            assert_eq!(
+                sign::verify(&public, &D, message, &Signature::from_ed25519(forged)),
+                Err(CryptoError::Signature)
+            );
+        }
         // La signature honnête du même message, elle, passe.
         assert_eq!(
             sign::verify(&public, &D, message, &rfc_key(n).sign(&D, message)),

@@ -6,7 +6,11 @@ système. Silex est un système d'exploitation écrit en Rust, à micro-noyau ;
 ses projets portent des noms de pierres et vivent sous
 [`silex-forge`](https://github.com/silex-forge).
 
-**État : 0.17.0 — scellement détaché, sur place, pour Ardoise :
+**État : 0.17.1 — suites de la relecture de sécurité du 2026-12-24 :
+le pont HKDF d'`onyx-rustls` s'arrête au lieu de rendre un bloc vide, une
+étiquette HMAC (`tls::hash::MacTag`) ne se compare plus par `==`, une clé
+ECDSA compressée est refusée, et l'exigence faite à la source d'entropie
+de TLS est écrite sur `SharedEntropy`. 0.17.0 : scellement détaché, sur place, pour Ardoise :
 `aead::seal_detached` chiffre le tampon de l'appelant sans allouer et rend
 l'étiquette à part, `aead::open_detached` le déchiffre sur place et le
 remet à zéro s'il refuse ; `seal` et `open` passent désormais par eux.
@@ -58,7 +62,14 @@ dans la série 0.10 qu'Onyx emploie, qui n'en appelle d'ailleurs que la
 vérification. `p256`, `p384` et `ecdsa` disent dans leur README n'avoir
 jamais été audités. `argon2`, `hkdf`, `sha2`, `subtle`, `zeroize`,
 `ed25519-dalek` 3.0.0, et depuis 0.14.0 `sha1`, `hmac`, `pbkdf2`, `aes` et
-`aes-kw`, n'ont, à notre connaissance, aucun audit publié. Onyx lui-même n'a jamais été audité.
+`aes-kw`, n'ont, à notre connaissance, aucun audit publié. Onyx lui-même
+n'a jamais été audité par un tiers. Son code propre (0.17.0) a été relu en
+entier le 2026-12-24 par un relecteur indépendant du projet, en lecture
+seule : aucun défaut grave ni moyen, trois mineurs et trois points à
+vérifier, tous tranchés en 0.17.1 (voir la
+[conception, N14](docs/design/conception.md#n14--suites-de-la-relecture-de-sécurité-du-2026-12-24-0171)) ;
+ce n'est pas un audit publié, et les primitives des dépendances n'y ont
+été lues que par extraits.
 
 `onyx-rustls` (0.16.0) tire en plus cinq crates : `rustls` 0.23.49 (le
 protocole, sans fournisseur ni `std`), `rustls-webpki` 0.103.17 (chemins
@@ -258,7 +269,7 @@ Ce qui compense, sans remplacer un audit :
   séparation de domaine à la dérivation, pas le type, qui sépare les
   usages.
 
-## Ce qu'il y a dedans (0.17.0)
+## Ce qu'il y a dedans (0.17.1)
 
 Chaque famille est une fonctionnalité Cargo ; **aucune n'est active par
 défaut**.
@@ -272,7 +283,7 @@ défaut**.
 | `sign` | `sign` | Ed25519 strict, sous domaine, de forme hybride | `ed25519-dalek` =3.0.0, `curve25519-dalek` =5.1.0 |
 | `random` | `rng` | `EntropySource`, fournie par l'appelant ; `Generator` (ChaCha20), d'où sortent clés et nonces | `chacha20` =0.10.2 |
 | `legacy` | `legacy` | **pour les protocoles anciens qui les imposent seulement** (WPA2) : SHA-1, HMAC-SHA1 et sa vérification tronquée à temps constant, PBKDF2-HMAC-SHA1, AES-128 et AES-256 key wrap (RFC 3394) | `sha1` =0.11.0, `hmac` =0.13.0, `pbkdf2` =0.13.0, `aes` =0.9.4, `aes-kw` =0.3.1 |
-| `tls` (active `random` et `sign`) | `tls` | primitives de TLS 1.3 : X25519 (`kx`) ; enregistrements AES-128-GCM, AES-256-GCM et ChaCha20-Poly1305 à nonce dérivé du numéro (`record`) ; SHA-256, SHA-384, transcription, HMAC, HKDF (`hash`) ; vérification seulement d'ECDSA P-256 et P-384, Ed25519, RSA PKCS#1 v1.5 et RSA-PSS (`verify`) | `curve25519-dalek`, `aes-gcm` =0.11.1, `chacha20poly1305`, `sha2`, `hmac`, `hkdf`, `p256` =0.14.0, `p384` =0.14.0, `ecdsa` =0.17.1, `rsa` =0.10.0 |
+| `tls` (active `random` et `sign`) | `tls` | primitives de TLS 1.3 : X25519 (`kx`) ; enregistrements AES-128-GCM, AES-256-GCM et ChaCha20-Poly1305 à nonce dérivé du numéro (`record`) ; SHA-256, SHA-384, transcription, HMAC (étiquette `MacTag`, sans `==`, 0.17.1), HKDF (`hash`) ; vérification seulement d'ECDSA P-256 et P-384 (clé non compressée seulement, 0.17.1), Ed25519, RSA PKCS#1 v1.5 et RSA-PSS (`verify`) | `curve25519-dalek`, `aes-gcm` =0.11.1, `chacha20poly1305`, `sha2`, `hmac`, `hkdf`, `p256` =0.14.0, `p384` =0.14.0, `ecdsa` =0.17.1, `rsa` =0.10.0 |
 | (socle) | `secret` | `Key32`, `Key16`, `SecretBytes`, `Domain`, `scrub_stack`, `CryptoError` | `zeroize` =1.9.2 |
 
 À côté, la crate **`onyx-rustls`** (`no_std` + `alloc`, sans `unsafe`) est
@@ -284,6 +295,16 @@ groupe X25519, les onze algorithmes de vérification de `tls::verify`
 pour `rustls-webpki` et le `CertificateVerify`, l'aléa d'un générateur
 d'Onyx neuf par tirage, et un `KeyProvider` qui refuse toute clé privée.
 Ni TLS 1.2, ni autre groupe, ni export des secrets de trafic.
+
+**Ce que le fournisseur exige de qui l'emploie** : la `SharedEntropy`
+qu'on lui donne doit être la sortie d'un générateur cryptographique du
+système, jamais une source brute. Rien ne s'accumule d'un tirage à
+l'autre : chaque aléa et chaque clé X25519 ne valent que les 64 octets
+que la source vient de rendre (l'exigence complète est écrite sur le
+trait). Et il **arrête le processus** (panique) si `rustls` lui demandait
+un bloc HKDF sans clé ou un HMAC sous une clé d'une autre longueur que
+l'empreinte : `rustls` 0.23.49 ne le fait pas, et aucune valeur de repli
+ne serait sûre.
 
 La suite, client par client (chiffrement par étendue pour Ardoise : l'interface
 détachée est livrée en 0.17.0 ; hachage de mot de passe stockable
